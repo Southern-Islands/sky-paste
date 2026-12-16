@@ -1,7 +1,7 @@
 import Foundation
 
-struct Clip: Identifiable {
-    let id = UUID()
+struct Clip: Identifiable, Codable, Equatable {
+    var id = UUID()
     var text: String
     var image: Data? = nil
     var rich: Data? = nil
@@ -11,12 +11,19 @@ struct Clip: Identifiable {
     var board: String? = nil
     var pinned: Bool { board != nil }
 
+    // Display-only string slicing. Never follow a link or request metadata.
+    var linkHost: String? {
+        guard text.utf8.count <= 16384, !text.contains(where: \.isWhitespace) else { return nil }
+        let prefix = text.prefix(8).lowercased()
+        guard prefix.hasPrefix("https://") || prefix.hasPrefix("http://") else { return nil }
+        let host = text.dropFirst(prefix.hasPrefix("https:") ? 8 : 7).prefix { !"/?#".contains($0) }
+        guard !host.isEmpty, !host.contains("@") else { return nil }
+        return String(host)
+    }
     var kind: String {
         if image != nil { return "Image" }
         if rich != nil { return "Rich Text" }
-        if text.utf8.count < 4096, !text.contains(where: \.isWhitespace),
-           let url = URL(string: text), let scheme = url.scheme?.lowercased(),
-           ["http", "https"].contains(scheme), url.host != nil { return "Link" }
+        if linkHost != nil { return "Link" }
         return "Text"
     }
     var bytes: Int { text.utf8.count + (image?.count ?? 0) + (rich?.count ?? 0) }
@@ -25,7 +32,7 @@ struct Clip: Identifiable {
     }
 }
 
-struct Library {
+struct Library: Codable, Equatable {
     static let maxBytes = 4 * 1024 * 1024
     static let budget = 32 * 1024 * 1024
     static let markers: Set<String> = [

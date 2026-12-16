@@ -44,9 +44,9 @@ enum Clipboard {
             guard Library.allows([], source: reported, ignored: ignored) else { return nil }
         }
         var clip = Clip(text: "", source: name)
-        if let text = item.string(forType: .string), !text.isEmpty {
+        if let text = item.string(forType: .string) ?? item.string(forType: .URL), !text.isEmpty {
             clip.text = text
-            clip.rich = item.data(forType: .rtf)
+            if clip.linkHost == nil { clip.rich = item.data(forType: .rtf) }
         } else if let image = item.data(forType: .png) ?? item.data(forType: .tiff),
                   ClipImage.preview(image, size: 64) != nil {
             clip.image = image
@@ -54,15 +54,19 @@ enum Clipboard {
         guard clip.bytes <= Library.maxBytes else { return nil }
         return clip
     }
-    static func write(_ clip: Clip, plain: Bool) -> Bool {
+    static func output(_ clip: Clip, plain: Bool) -> NSPasteboardItem? {
         let item = NSPasteboardItem()
         if let image = clip.image {
             let type: NSPasteboard.PasteboardType = image.first == 0x89 ? .png : .tiff
-            guard item.setData(image, forType: type) else { return false }
+            guard item.setData(image, forType: type) else { return nil }
         } else {
-            guard item.setString(clip.text, forType: .string) else { return false }
+            guard item.setString(clip.text, forType: .string) else { return nil }
             if !plain, let rich = clip.rich { item.setData(rich, forType: .rtf) }
         }
+        return item
+    }
+    static func write(_ clip: Clip, plain: Bool) -> Bool {
+        guard let item = output(clip, plain: plain) else { return false }
         let board = NSPasteboard.general
         board.prepareForNewContents(with: .currentHostOnly)
         return board.writeObjects([item])

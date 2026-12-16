@@ -8,7 +8,16 @@ struct ShelfView: View {
     var body: some View {
         VStack(spacing: 15) {
             header
-            if let item = detail {
+            if let problem = s.storageProblem {
+                ContentUnavailableView {
+                    Label("History unavailable", systemImage: "lock.trianglebadge.exclamationmark")
+                } description: {
+                    Text(problem)
+                } actions: {
+                    Button("Retry") { s.retryStorage() }
+                    Button("Quit") { NSApp.terminate(nil) }
+                }
+            } else if let item = detail {
                 Inspector(s: s, clip: item).id(item.id)
             } else if s.settings {
                 preferences
@@ -32,7 +41,9 @@ struct ShelfView: View {
 
     var header: some View {
         HStack(spacing: 14) {
-            if s.settings || detail != nil {
+            if s.storageProblem != nil {
+                Text("Offline Clipboard").font(.title2.bold())
+            } else if s.settings || detail != nil {
                 Button("Back", systemImage: "chevron.left") { s.back() }.buttonStyle(.glass)
                 Text(s.settings ? "Settings" : "Preview & Edit").font(.title3.bold())
             } else {
@@ -57,7 +68,7 @@ struct ShelfView: View {
                 }
             }
             Spacer()
-            if !s.settings, detail == nil {
+            if s.storageProblem == nil, !s.settings, detail == nil {
                 Button("Settings", systemImage: "gearshape") { s.settings = true }
                     .labelStyle(.iconOnly).buttonStyle(.glass).help("Settings (⌘,)")
             }
@@ -67,7 +78,7 @@ struct ShelfView: View {
     }
     var footer: some View {
         HStack(spacing: 12) {
-            if !s.settings, detail == nil, let item = s.current {
+            if s.storageProblem == nil, !s.settings, detail == nil, let item = s.current {
                 if s.canPaste || s.demo {
                     Button("Paste") { s.use(item, paste: true) }.buttonStyle(.glassProminent)
                 }
@@ -81,8 +92,11 @@ struct ShelfView: View {
             Spacer()
             Label(s.demo ? "Demo • Synthetic clips" : (s.paused ? "Paused" : "Capturing"),
                   systemImage: s.demo ? "play.rectangle" : (s.paused ? "pause.circle" : "clipboard"))
-            Text("In memory • Cleared on quit").foregroundStyle(.secondary)
-        }.font(.callout)
+            if s.demo { Text("In memory • Cleared on quit").foregroundStyle(.secondary) }
+            else if s.storageProblem == nil {
+                Label("Encrypted on this Mac", systemImage: "lock.fill").foregroundStyle(.secondary)
+            }
+        }.font(s.layout.wide ? .title3 : .callout).controlSize(s.layout.wide ? .large : .regular)
     }
 
     @ViewBuilder var history: some View {
@@ -94,14 +108,16 @@ struct ShelfView: View {
         } else {
             ScrollViewReader { scroll in
                 ScrollView(.horizontal) {
-                    LazyHStack(spacing: 16) {
+                    LazyHStack(spacing: s.layout.wide ? 22 : 16) {
                         ForEach(clips) { item in
-                            Card(item: item, active: item.id == active)
+                            Card(item: item, active: item.id == active, layout: s.layout)
                                 .id(item.id)
                                 .onTapGesture(count: 2) { s.use(item, paste: s.canPaste || s.demo) }
                                 .onTapGesture { s.selected = item.id; s.panel.makeFirstResponder(nil) }
                                 .accessibilityAddTraits(.isButton)
                                 .accessibilityAction { s.selected = item.id }
+                                .accessibilityAction(named: "Preview") { s.inspecting = item.id }
+                                .accessibilityAction(named: "Copy") { s.use(item, paste: false) }
                                 .contextMenu { actions(item) }
                         }
                     }.padding(4)
@@ -115,7 +131,7 @@ struct ShelfView: View {
         if !s.query.isEmpty { return "Try another search or collection." }
         if s.tab == "Stack" { return "Choose Add to Stack from a card’s menu, then copy or paste clips in order." }
         if s.tab == "Pinned" { return "Pin a clip from its menu or name a board in Preview." }
-        if s.paused && !s.demo { return "Start Capture to save new copies in memory. macOS may ask for clipboard access." }
+        if s.paused && !s.demo { return "Start Capture to save new copies encrypted on this Mac. macOS may ask for clipboard access." }
         return "Newly copied text and images will appear here."
     }
     @ViewBuilder func actions(_ item: Clip) -> some View {

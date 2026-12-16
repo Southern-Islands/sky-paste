@@ -38,7 +38,12 @@ final class Shelf: NSObject, NSApplicationDelegate, ObservableObject {
     var panel: Panel!
     var revision = 0
     var target: NSRunningApplication?
-    @Published var library = Library()
+    private var history: HistoryStore?
+    @Published var storageProblem: String?
+    @Published var library = Library() {
+        didSet { if oldValue != library { persist() } }
+    }
+    @Published var layout = Placement(width: 1440, height: 900)
     @Published var query = ""
     @Published var tab = "History"
     @Published var selected: UUID?
@@ -53,6 +58,12 @@ final class Shelf: NSObject, NSApplicationDelegate, ObservableObject {
         return list.filter { (tab != "Pinned" || ($0.pinned && (boardFilter.isEmpty || $0.board == boardFilter))) && $0.matches(query) }
     }
     var current: Clip? { results.first { $0.id == selected } ?? results.first }
+
+    func applicationDidChangeScreenParameters(_ notification: Notification) {
+        guard panel != nil, open, let screen = panel.screen ?? NSScreen.main else { return }
+        layout = Placement(width: screen.visibleFrame.width, height: screen.visibleFrame.height)
+        panel.setFrame(Placement.shelf(in: screen.visibleFrame), display: true)
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -79,18 +90,48 @@ final class Shelf: NSObject, NSApplicationDelegate, ObservableObject {
             let defaults = UserDefaults.standard
             key = defaults.string(forKey: "shortcut") ?? key
             ignored = defaults.string(forKey: "ignored") ?? ignored
-            hours = defaults.object(forKey: "hours") as? Int ?? hours
             paused = !defaults.bool(forKey: "capture")
             startHidden = defaults.bool(forKey: "startHidden")
-            configure()
+            loadHistory()
             Timer.scheduledTimer(withTimeInterval: 0.6, repeats: true) { [weak self] _ in self?.poll() }
         }
         Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in self?.expire() }
         #if RENDER_TEST
         runRenderTest()
         #else
-        if !startHidden { show() }
+        if !startHidden || storageProblem != nil { show() }
         #endif
+    }
+
+    private func loadHistory() {
+        guard !demo else { return }
+        do {
+            let store = try HistoryStore.local()
+            hours = store.saved.hours
+            library = store.saved.library
+            history = store
+            storageProblem = nil
+            configure()
+        } catch {
+            paused = true
+            storageProblem = "Can’t open history. Check Keychain access or quit other copies."
+        }
+    }
+
+    func retryStorage() {
+        if history == nil { loadHistory() } else { persist() }
+    }
+
+    func persist() {
+        guard !demo, let history else { return }
+        do {
+            try history.save(Snapshot(library: library, hours: hours))
+            storageProblem = nil
+        } catch {
+            paused = true
+            UserDefaults.standard.set(false, forKey: "capture")
+            storageProblem = "Changes unsaved. Capture paused. Retry before quitting."
+        }
     }
 
     func expire() {
@@ -99,19 +140,19 @@ final class Shelf: NSObject, NSApplicationDelegate, ObservableObject {
         if !boards.contains(boardFilter) { boardFilter = "" }
     }
     func configure() {
-        guard !demo else { return }
+        guard !demo, history != nil else { return }
         let defaults = UserDefaults.standard
         defaults.set(startHidden, forKey: "startHidden")
         defaults.set(key, forKey: "shortcut")
         defaults.set(ignored, forKey: "ignored")
-        defaults.set(hours, forKey: "hours")
+        persist()
         defaults.set(!paused, forKey: "capture")
         message = shortcut.register(key) ? "" : "Shortcut unavailable. Choose another in Settings."
         shortcut.action = { [weak self] in self?.toggle() }
         if !paused { revision = NSPasteboard.general.changeCount }
     }
     func poll() {
-        guard !demo, !paused else { return }
+        guard !demo, !paused, storageProblem == nil, history != nil else { return }
         let board = NSPasteboard.general
         guard revision != board.changeCount else { return }
         revision = board.changeCount
@@ -121,7 +162,10 @@ final class Shelf: NSObject, NSApplicationDelegate, ObservableObject {
             message = "Clipboard access denied"
             return
         }
-        if let item = Clipboard.read(ignored: ignored, revision: revision) { library.add(item) }
+        if let item = Clipboard.read(ignored: ignored, revision: revision) {
+            expire()
+            if storageProblem == nil { library.add(item) }
+        }
     }
     @objc func toggle() { open ? hide() : show() }
     func back() {
@@ -190,13 +234,14 @@ final class Shelf: NSObject, NSApplicationDelegate, ObservableObject {
     }
     func show() {
         guard let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main else { return }
-        if !demo {
+        if !demo, storageProblem == nil {
             target = NSWorkspace.shared.frontmostApplication
             canPaste = CGPreflightPostEventAccess() && target != nil
         }
         expire()
         generation += 1
         open = true
+        layout = Placement(width: screen.visibleFrame.width, height: screen.visibleFrame.height)
         let frame = Placement.shelf(in: screen.visibleFrame)
         let animate = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         panel.setFrame(animate ? Placement.hidden(frame) : frame, display: true)
@@ -227,9 +272,10 @@ final class Shelf: NSObject, NSApplicationDelegate, ObservableObject {
         hide()
         guard paste, let target, CGPreflightPostEventAccess() else { return }
         let expected = revision
+        let token = generation
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
             guard NSWorkspace.shared.frontmostApplication == target, !target.isTerminated,
-                  NSPasteboard.general.changeCount == expected, !self.open else { return }
+                  NSPasteboard.general.changeCount == expected, !self.open, self.generation == token else { return }
             for down in [true, false] {
                 let event = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: down)
                 event?.flags = .maskCommand

@@ -28,6 +28,9 @@ struct Search: NSViewRepresentable {
             guard let field = obj.object as? NSSearchField,
                   let editor = field.currentEditor() as? NSTextView else { return }
             editor.isAutomaticTextReplacementEnabled = false
+            editor.isAutomaticLinkDetectionEnabled = false
+            editor.isAutomaticDataDetectionEnabled = false
+            editor.enabledTextCheckingTypes = 0
             editor.isAutomaticSpellingCorrectionEnabled = false
             editor.writingToolsBehavior = .none
         }

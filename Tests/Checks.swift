@@ -98,6 +98,20 @@ import AppKit
             value.setData(pixels.representation(using: format, properties: [:])!, forType: format == .png ? .png : .tiff)
             check(decoded(value)?.kind == "Image", "Image decode")
         }
+        let richCopy = Clipboard.output(original, plain: false)!
+        let plainCopy = Clipboard.output(original, plain: true)!
+        check(richCopy.data(forType: .rtf) == original.rich && richCopy.string(forType: .string) == original.text, "Rich copy")
+        check(plainCopy.data(forType: .rtf) == nil && plainCopy.string(forType: .string) == original.text, "Plain copy")
+        for path in ["session?code=", "jump/", "confirm#"] {
+            let link = NSPasteboardItem()
+            let opaque = "https://local-test.invalid/" + path + UUID().uuidString
+            link.setString(opaque, forType: .URL)
+            link.setData(Data("unused".utf8), forType: .rtf)
+            let clip = decoded(link)!
+            check(clip.kind == "Link" && clip.rich == nil && clip.matches("local-test"), "Text-only link")
+            let output = Clipboard.output(clip, plain: false)!
+            check(output.types == [.string] && output.string(forType: .string) == opaque, "Verbatim reuse")
+        }
         print("Passed \(count) synthetic checks")
     }
 }
