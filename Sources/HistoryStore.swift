@@ -13,6 +13,18 @@ enum HistoryKey {
             kSecAttrService: "local.offlineclipboard.Shelf.history",
             kSecAttrAccount: "history-v1"
         ]
+        // With no authenticated history, an existing item has no provenance.
+        // Create exclusively before any lookup so it is a conflict, not a fresh key.
+        if create {
+            let key = SymmetricKey(size: .bits256)
+            var attributes = item
+            attributes[kSecAttrLabel] = "Sky Paste History"
+            attributes[kSecValueData] = key.withUnsafeBytes { Data($0) }
+            let status = SecItemAdd(attributes as CFDictionary, nil)
+            if status == errSecDuplicateItem { throw HistoryError.changed }
+            guard status == errSecSuccess else { throw HistoryError.unavailable }
+            return key
+        }
         var query = item
         query[kSecReturnData] = true
         query[kSecMatchLimit] = kSecMatchLimitOne
@@ -21,15 +33,7 @@ enum HistoryKey {
         if status == errSecSuccess, let bytes = result as? Data, bytes.count == 32 {
             return SymmetricKey(data: bytes)
         }
-        guard create, status == errSecItemNotFound else { throw HistoryError.unavailable }
-        let key = SymmetricKey(size: .bits256)
-        var attributes = item
-        attributes[kSecAttrLabel] = "Sky Paste History"
-        attributes[kSecValueData] = key.withUnsafeBytes { Data($0) }
-        guard SecItemAdd(attributes as CFDictionary, nil) == errSecSuccess else {
-            throw HistoryError.unavailable
-        }
-        return key
+        throw HistoryError.unavailable
     }
 }
 
