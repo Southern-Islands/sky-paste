@@ -7,7 +7,7 @@ extension Shelf {
         precondition(demo)
         Task { @MainActor in
             let screen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main!
-            let expected = Placement.shelf(in: screen.visibleFrame)
+            let expected = Placement.shelf(in: screen.frame, scale: textScale)
             show()
             let start = panel.frame
             var rising = false
@@ -16,7 +16,7 @@ extension Shelf {
                 if start.minY < panel.frame.minY && panel.frame.minY < expected.minY { rising = true }
             }
             verify(panel.frame == expected && panel.alphaValue == 1, "Dock alignment")
-            verify(rising || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, "Slide")
+            verify(rising || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion || !Placement.canSlide(expected,screens:NSScreen.screens.map(\.frame)), "Slide")
             print("Visible shelf", Int(expected.width), "by", Int(expected.height))
             for (name, appearance) in [("dark", NSAppearance.Name.darkAqua), ("light", .aqua)] {
                 panel.appearance = NSAppearance(named: appearance)
@@ -41,10 +41,10 @@ extension Shelf {
             let titles = elements.compactMap { attribute($0, "accessibilityTitle") as? String }
             if elements.count < 5 { print("INCONCLUSIVE: SwiftUI accessibility subtree unavailable") }
             print("Accessibility elements", elements.count)
-            for name in ["Search clips", "Settings", "Close", "Preview", "Copy"] {
+            for name in ["Search clips", "Actions and Settings"] {
                 print(name, labels.contains(name) || titles.contains(name))
             }
-            print("Card labels", labels.contains { $0.hasPrefix("Text, Notes") })
+            print("Card labels", labels.contains { $0.hasPrefix("Text, Unknown source") })
             if elements.count < 5 {
                 print("AX proxy types", elements.map { String(describing: type(of: $0)) })
             }
@@ -53,7 +53,7 @@ extension Shelf {
             sendKey(kVK_ANSI_F, .command)
             await settle()
             verify(panel.firstResponder is NSTextView, "Search focus")
-            if let field = panel.initialFirstResponder as? NSSearchField {
+            if let field = panel.searchField {
                 field.stringValue = "sourdough"
                 NotificationCenter.default.post(name: NSControl.textDidChangeNotification, object: field)
             }
@@ -96,7 +96,7 @@ extension Shelf {
             layout = Placement(width: small.width, height: small.height)
             panel.setFrame(Placement.shelf(in: small), display: true)
             await settle()
-            verify(panel.frame.width == 1024, "Compact shelf")
+            verify(panel.frame.width == 1008, "Compact shelf")
             hide()
             try? await Task.sleep(for: .milliseconds(350))
             verify(!panel.isVisible, "Dismissal")
@@ -112,8 +112,9 @@ extension Shelf {
     func settle() async { try? await Task.sleep(for: .milliseconds(240)) }
 
     func sendKey(_ code: Int, _ flags: NSEvent.ModifierFlags = []) {
+        let text = code == kVK_ANSI_F ? "f" : ""
         let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
-            windowNumber: panel.windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "",
+            windowNumber: panel.windowNumber, context: nil, characters: text, charactersIgnoringModifiers: text,
             isARepeat: false, keyCode: UInt16(code))!
         panel.sendEvent(event)
     }

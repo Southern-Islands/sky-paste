@@ -1,0 +1,33 @@
+included:
+  - Sources
+  - Tests
+
+# Focus on correctness and maintainability. See CI.md for the existing findings.
+only_rules:
+  - accessibility_trait_for_button
+  - blanket_disable_command
+  - class_delegate_protocol
+  - compiler_protocol_init
+  - discarded_notification_center_observer
+  - duplicate_conditions
+  - duplicate_enum_cases
+  - duplicated_key_in_dictionary_literal
+  - empty_count
+  - empty_string
+  - first_where
+  - force_cast
+  - force_try
+  - identical_operands
+  - incompatible_concurrency_annotation
+  - invalid_swiftlint_command
+  - invisible_character
+  - notification_center_detachment
+  - overridden_super_call
+  - private_swiftui_state
+  - self_in_property_initialization
+  - superfluous_disable_command
+  - unhandled_throwing_task
+  - unused_closure_parameter
+  - unused_control_flow_label
+  - unused_setter_value
+  - weak_delegate

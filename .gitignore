@@ -1,4 +1,23 @@
-.build/
 .DS_Store
 
-/Offline Clipboard.app/
+# Build outputs and compiler sidecars
+.build/
+*.app/
+*.dSYM/
+*.xcarchive/
+Assets.car
+SkyPaste.icns
+*.o
+*.dylib
+*.swiftmodule
+*.swiftdoc
+*.swiftsourceinfo
+/OfflineClipboard
+/SkyPaste
+
+# Local project notes and experiments
+/AGENTS.md
+/RELEASE.md
+/Prototype/
+/Prototypes/
+/IconPreview/

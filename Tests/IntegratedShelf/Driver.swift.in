@@ -1,0 +1,251 @@
+// Offscreen, in-memory only. No application delegate, event loop or app actions.
+import SwiftUI
+import Carbon.HIToolbox
+
+func stop(_ reason: String, line: Int = #line) -> Never {
+    print("Fixture stopped at line", line, reason)
+    exit(1)
+}
+
+func require(_ condition: Bool, line: Int = #line) {
+    if !condition { stop("check failed", line: line) }
+}
+
+/*@model*/
+/*@placement*/
+/*@selection*/
+/*@destination*/
+/*@search*/
+/*@picker*/
+/*@style*/
+/*@chrome*/
+
+final class Panel: NSPanel {
+    weak var searchField: NSSearchField?
+    override var canBecomeKey: Bool { false }
+    override func sendEvent(_ event: NSEvent) {} // Never forward outside input.
+}
+
+@MainActor final class Shelf: ObservableObject {
+    @Published var library = Library()
+    @Published var query = ""
+    var layout = Placement(width: 1296, height: 900)
+    var readOnly: String?
+    let storageProblem: String? = nil
+    let reviewRequired = false, stackTransaction = false, quitting = false, settings = false
+    var message = ""
+    /*@tab*/
+    /*@filter*/
+    /*@boards*/
+    /*@results*/
+    var selectionOrder: [UUID] { results.map(\.id) }
+
+    func key(_ event: NSEvent, panel: Panel) -> Bool {
+        require(event.type == .keyDown && event.windowNumber == panel.windowNumber)
+        let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        let key = Int(event.keyCode)
+        /*@dotKeys*/
+        /*@arrows*/
+    }
+}
+
+final class Anchor: NSView {
+    var name = ""
+    var activate: () -> Void = {}
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+struct Target: NSViewRepresentable {
+    let name: String
+    let activate: () -> Void
+    func makeNSView(context: Context) -> Anchor { Anchor() }
+    func updateNSView(_ view: Anchor, context: Context) {
+        view.name = name
+        view.activate = activate
+    }
+}
+
+struct CollectionTab: View {
+    @ObservedObject var s: Shelf
+    let destination: ClipDestination
+    /*@title*/
+    }
+}
+
+struct FixtureView: View {
+    @ObservedObject var s: Shelf
+    let detail: Clip? = nil
+    let reduceTransparency = true
+
+    var body: some View {
+        VStack(spacing: 8) {
+            /*@inset*/
+            HStack(spacing: 14) {
+                ForEach(s.results.prefix(3)) { item in
+                    Text(verbatim: item.text)
+                        .font(.system(size: s.layout.previewSize))
+                        .frame(width: s.layout.cardWidth, height: s.layout.cardHeight)
+                        .background(.background, in: RoundedRectangle(cornerRadius: 16))
+                }
+                Spacer(minLength: 0)
+            }.padding(4).frame(maxHeight: .infinity)
+        }
+        /*@surface*/
+    }
+    var header: some View {
+        HStack(spacing: 12) {
+            /*@header*/
+        }.controlSize(.large)
+    }
+    var status: some View { Text("Fictional clips").foregroundStyle(.secondary) }
+    var trailing: some View {
+        HStack(spacing: 6) {
+            Menu { Button("Fixture") {} } label: {
+                /*@overflow*/
+        }
+    }
+    /*@collections*/
+}
+
+@MainActor func runFixture() throws {
+    let app = NSApplication.shared
+    require(app.delegate == nil && !app.isRunning)
+    for dark in [false, true] {
+        for scale: CGFloat in [1, 1.25, 1.5] {
+            let s = Shelf()
+            s.layout = Placement(width: 1296, height: 900, scale: scale)
+            let clips = ["Harbor", "Lantern", "Orchard", "Bridge"].enumerated().map { i, title in
+                Clip(text: title, source: "Fixture", date: Date(timeIntervalSince1970: 100),
+                     board: ["Studio", "Studio", "Art", "Pinned"][i])
+            }
+            s.library = Library(clips: clips, stack: [clips[1].id, clips[0].id])
+            let size = NSSize(width: 1280, height: s.layout.shelfHeight)
+            let panel = Panel(contentRect: NSRect(origin: .zero, size: size),
+                              styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+            panel.isRestorable = false
+            panel.isReleasedWhenClosed = false
+            panel.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)!
+            let prefix = "\(Int(scale * 100))-" + (dark ? "dark" : "light")
+
+            func render(_ phase: String) throws -> NSView {
+                require(!panel.isVisible && !panel.isKeyWindow && app.delegate == nil)
+                let host = NSHostingView(rootView: FixtureView(s: s).environment(\.colorScheme, dark ? .dark : .light))
+                host.sizingOptions = []
+                panel.contentView = host
+                host.layoutSubtreeIfNeeded()
+                let bounds = host.bounds
+                guard bounds.size == size, let bitmap = host.bitmapImageRepForCachingDisplay(in: bounds) else {
+                    stop("No offscreen bitmap")
+                }
+                host.cacheDisplay(in: bounds, to: bitmap)
+                guard let field = panel.searchField, field.window === panel else { stop("Missing search") }
+                let frame = host.convert(field.bounds, from: field)
+                require(frame.minY == 12 && frame.height == 28)
+                let stack = target(host, "Stack")
+                print(prefix, phase, "Stack frame", host.convert(stack.bounds, from: stack))
+                require(stack.bounds.height == 32 && host.convert(stack.bounds, from: stack).minY == 10)
+                let file = URL(fileURLWithPath: prefix + "-" + phase + ".png")
+                try bitmap.representation(using: .png, properties: [:])!.write(to: file, options: .withoutOverwriting)
+                print(prefix, phase, "search", frame.minY, "Stack", stack.bounds.size)
+                return host
+            }
+            func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+            func target(_ host: NSView, _ name: String) -> Anchor {
+                let matches = descendants(host).compactMap { $0 as? Anchor }.filter { $0.name == name }
+                require(matches.count == 1)
+                return matches[0]
+            }
+            func dot(_ host: NSView, _ name: String) -> BoardColorButton {
+                let matches = descendants(host).compactMap { $0 as? BoardColorButton }.filter { $0.board == name }
+                require(matches.count == 1 && matches[0].bounds.size == NSSize(width: 28, height: 32))
+                return matches[0]
+            }
+            // Use window-local coordinates only. Native buttons receive performClick;
+            // SwiftUI titles use their measured frame and the original action closure.
+            func click(_ view: NSView) {
+                let rect = view.convert(view.bounds, to: nil)
+                let event = NSEvent.mouseEvent(with: .leftMouseUp, location: NSPoint(x: rect.midX, y: rect.midY),
+                    modifierFlags: [], timestamp: 1, windowNumber: panel.windowNumber, context: nil,
+                    eventNumber: 1, clickCount: 1, pressure: 0)!
+                let location = event.locationInWindow
+                let hits = descendants(panel.contentView!).filter {
+                    ($0 is Anchor || $0 is BoardColorButton) && $0.convert($0.bounds, to: nil).contains(location)
+                }
+                require(hits.count == 1 && hits.first === view)
+                if let button = hits.first as? BoardColorButton {
+                    let parent = button.superview!
+                    require(button.hitTest(parent.convert(location, from: nil)) === button)
+                    button.performClick(nil)
+                } else if let title = hits.first as? Anchor { title.activate() }
+            }
+            func key(_ code: Int, repeatKey: Bool = false) {
+                let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 1,
+                    windowNumber: panel.windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "",
+                    isARepeat: repeatKey, keyCode: UInt16(code))!
+                require(s.key(event, panel: panel))
+            }
+            func choose(_ button: BoardColorButton, _ title: String) {
+                guard let menu = button.presented else { stop("Menu did not open") }
+                let index = menu.indexOfItem(withTitle: title)
+                require(index >= 0 && menu.item(at: index)?.target === button)
+                menu.performActionForItem(at: index)
+                button.presented = nil
+            }
+
+            let history = try render("History")
+            let studio = dot(history, "Studio")
+            require(descendants(history).compactMap { $0 as? BoardColorButton }.count == 2)
+            s.selection.select(clips[1].id)
+            click(studio)
+            require(studio.presented?.item(withTitle: "Red (in use)") != nil)
+            choose(studio, "Blue")
+            require(s.library.boardColors["Studio"] == .blue && s.selection.focus == clips[1].id)
+            require(s.tab == "History" && s.boardFilter.isEmpty)
+            click(target(history, "Studio"))
+            require(s.tab == "Pinned" && s.boardFilter == "Studio")
+            let pinned = try render("Pinned")
+            let selected = dot(pinned, "Studio")
+            require(panel.makeFirstResponder(selected) && panel.firstResponder === selected)
+            key(kVK_Space, repeatKey: true)
+            require(selected.presented == nil)
+            key(kVK_Space)
+            require(selected.presented?.item(withTitle: "Blue")?.state == .on)
+            choose(selected, "Purple")
+            require(s.boardFilter == "Studio" && s.library.boardColors["Studio"] == .purple)
+            selected.respond = { field in
+                require(field.stringValue == "Studio")
+                field.stringValue = "Cancelled"
+                return .alertSecondButtonReturn
+            }
+            key(kVK_DownArrow)
+            choose(selected, "Rename Board…")
+            require(s.boardFilter == "Studio" && s.boards.contains("Studio"))
+            selected.respond = { field in
+                field.stringValue = "  Atlas  "
+                return .alertFirstButtonReturn
+            }
+            key(kVK_Return)
+            choose(selected, "Rename Board…")
+            require(s.boardFilter == "Atlas" && s.library.boardColors["Atlas"] == .purple)
+            require(s.library.boardColors["Studio"] == nil && s.results.map(\.id) == clips.prefix(2).map(\.id))
+            require(panel.makeFirstResponder(nil))
+            let renamed = try render("Renamed")
+            click(target(renamed, "Stack"))
+            require(s.tab == "Stack" && s.library.stack.count == 2)
+            let stack = try render("Stack")
+            require(!descendants(stack).contains { $0 is BoardColorButton })
+            key(kVK_RightArrow)
+            require(s.selection.focus == clips[0].id)
+            key(kVK_LeftArrow)
+            require(s.selection.focus == clips[1].id)
+            click(target(stack, "History"))
+            require(s.tab == "History" && s.boardFilter.isEmpty)
+            let end = try render("HistoryAfter")
+            require(dot(end, "Atlas").isEnabled && s.library.boardColors["Art"] == .red)
+            require(!panel.isVisible && !panel.isKeyWindow && !app.isRunning)
+            panel.contentView = nil
+            print("PASS", prefix, "local pointer actions, menu, rename, keys, layout")
+        }
+    }
+}
+try MainActor.assumeIsolated { try runFixture() }

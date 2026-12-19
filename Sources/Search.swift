@@ -1,10 +1,17 @@
 import SwiftUI
 
+final class ShelfSearchField: NSSearchField {
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        (window as? Panel)?.searchField = self
+    }
+}
+
 struct Search: NSViewRepresentable {
     @Binding var text: String
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeNSView(context: Context) -> NSSearchField {
-        let field = NSSearchField()
+        let field = ShelfSearchField()
         field.placeholderString = "Search clips"
         field.sendsSearchStringImmediately = true
         field.recentsAutosaveName = nil
@@ -16,7 +23,6 @@ struct Search: NSViewRepresentable {
     }
     func updateNSView(_ field: NSSearchField, context: Context) {
         if field.stringValue != text { field.stringValue = text }
-        DispatchQueue.main.async { field.window?.initialFirstResponder = field }
     }
     final class Coordinator: NSObject, NSSearchFieldDelegate {
         var search: Search

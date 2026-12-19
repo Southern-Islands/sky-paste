@@ -1,0 +1,82 @@
+name: Sky Paste CI
+
+"on":
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: xcode-27
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Show toolchain
+        run: |
+          xcodebuild -version
+          xcrun swiftc --version
+          xcrun --sdk macosx --show-sdk-version
+
+      - name: Lint Sources and Tests
+        run: |
+          tools=$(mktemp -d "$RUNNER_TEMP/swiftlint.XXXXXXXX")
+          curl -fsSL --retry 3 -o "$tools/swiftlint.zip" \
+            https://github.com/realm/SwiftLint/releases/download/0.65.1/portable_swiftlint.zip
+          (cd "$tools" && echo 'c1e429b0599cf1b516f369a2d9ec04eaf0e436f3c12b637df8851fa52ff694d0  swiftlint.zip' | shasum -a 256 -c -)
+          unzip -q "$tools/swiftlint.zip" swiftlint -d "$tools"
+          SWIFTLINT_BIN="$tools/swiftlint" bash lint.sh
+
+      - name: Build and verify both app bundles
+        run: |
+          bash build.sh
+          bash build.sh trial
+
+      - name: Compile Release bundles and check matching symbols
+        run: |
+          bash build.sh release
+          bash build.sh trial release
+
+      - name: Core, storage and capacity in Debug and Release
+        run: |
+          for mode in debug release; do
+            bash build.sh test "$mode"
+            bash Tests/CapacityChecks.sh "$mode"
+          done
+
+      - name: Interrupted saves and recovery review in Debug and Release
+        run: |
+          for mode in debug release; do
+            bash Tests/ExchangeChecks.sh "$mode"
+            bash Tests/ReviewChecks.sh "$mode"
+          done
+
+      - name: Normal and paused paste and lifecycle in Debug and Release
+        run: |
+          for mode in debug release; do
+            bash Tests/PasteChecks.sh "$mode"
+            bash Tests/PasteChecks.sh paused "$mode"
+          done
+
+      - name: Headless shelf checks in Debug and Release
+        run: |
+          for mode in debug release; do
+            bash build.sh shelf-headless "$mode"
+          done
+
+      - name: Palette and source attribution
+        run: |
+          bash build.sh palette-test
+          bash Tests/AttributionChecks.sh

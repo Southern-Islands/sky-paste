@@ -1,0 +1,92 @@
+[
+  {
+    "text": "        let editor = view.documentView as! NSTextView",
+    "violation": {
+      "ruleIdentifier": "force_cast",
+      "severity": "error",
+      "location": {
+        "line": 58,
+        "character": 40,
+        "file": "Sources/Inspector.swift"
+      },
+      "ruleDescription": "Force casts should be avoided",
+      "ruleName": "Force Cast",
+      "reason": "Force casts should be avoided"
+    }
+  },
+  {
+    "text": "        let editor = view.documentView as! NSTextView",
+    "violation": {
+      "ruleIdentifier": "force_cast",
+      "severity": "error",
+      "location": {
+        "line": 77,
+        "character": 40,
+        "file": "Sources/Inspector.swift"
+      },
+      "ruleDescription": "Force casts should be avoided",
+      "ruleName": "Force Cast",
+      "reason": "Force casts should be avoided"
+    }
+  },
+  {
+    "text": "            try! png.write(to:URL(fileURLWithPath:\".build/preview/\\(scheme).png\"))",
+    "violation": {
+      "ruleIdentifier": "force_try",
+      "severity": "error",
+      "location": {
+        "line": 57,
+        "character": 13,
+        "file": "Tests/PaletteChecks.swift"
+      },
+      "ruleDescription": "Force tries should be avoided",
+      "ruleName": "Force Try",
+      "reason": "Force tries should be avoided"
+    }
+  },
+  {
+    "text": "        try! rep.representation(using: .png, properties: [:])!.write(to: url)",
+    "violation": {
+      "ruleIdentifier": "force_try",
+      "severity": "error",
+      "location": {
+        "line": 149,
+        "character": 9,
+        "file": "Tests/Render.swift"
+      },
+      "ruleDescription": "Force tries should be avoided",
+      "ruleName": "Force Try",
+      "reason": "Force tries should be avoided"
+    }
+  },
+  {
+    "text": "            try! bitmap.representation(using: .png, properties: [:])!.write(to: url)",
+    "violation": {
+      "ruleIdentifier": "force_try",
+      "severity": "error",
+      "location": {
+        "line": 376,
+        "character": 13,
+        "file": "Tests/ShelfChecks.swift"
+      },
+      "ruleDescription": "Force tries should be avoided",
+      "ruleName": "Force Try",
+      "reason": "Force tries should be avoided"
+    }
+  },
+  {
+    "text": "            try! rep.representation(using: .png, properties: [:])!.write(to: url)",
+    "violation": {
+      "ruleIdentifier": "force_try",
+      "severity": "error",
+      "location": {
+        "line": 396,
+        "character": 13,
+        "file": "Tests/ShelfChecks.swift"
+      },
+      "ruleDescription": "Force tries should be avoided",
+      "ruleName": "Force Try",
+      "reason": "Force tries should be avoided"
+    }
+  }
+]
