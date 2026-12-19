@@ -1,0 +1,79 @@
+name: Sky Paste draft release
+
+"on":
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+permissions: {}
+
+jobs:
+  draft:
+    if: github.event.created && !github.event.deleted
+    runs-on: xcode-27
+    timeout-minutes: 60
+    environment: release
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+
+      - name: Verify the pushed tag and build the normal Release
+        id: build
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          [[ "$(git rev-parse "$GITHUB_REF^{commit}")" == "$GITHUB_SHA" ]]
+          [[ "v$(plutil -extract CFBundleShortVersionString raw Info.plist)" == "$GITHUB_REF_NAME" ]]
+          app=$(bash build.sh release)
+          echo "app=$app" >> "$GITHUB_OUTPUT"
+
+      - name: Sign, notarize and staple
+        env:
+          APP: ${{ steps.build.outputs.app }}
+          DEVELOPER_ID_P12_BASE64: ${{ secrets.DEVELOPER_ID_P12_BASE64 }}
+          DEVELOPER_ID_PASSWORD: ${{ secrets.DEVELOPER_ID_PASSWORD }}
+          ASC_KEY_BASE64: ${{ secrets.ASC_KEY_BASE64 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: bash release.sh
+
+      # Public repository artifacts can be downloaded by readers. Encrypt first.
+      - name: Encrypt the signed app and matching symbols for the owner
+        env:
+          APP: ${{ steps.build.outputs.app }}
+          SYMBOLS_CERT_PEM: ${{ vars.SYMBOLS_CERT_PEM }}
+        run: |
+          printf '%s\n' "$SYMBOLS_CERT_PEM" > "$RUNNER_TEMP/recipient.pem"
+          tar -czf - -C "${APP%/*}" "Sky Paste.app" SkyPaste.dSYM |
+            openssl smime -encrypt -binary -aes256 -outform DER \
+              -out "$RUNNER_TEMP/symbols.p7m" "$RUNNER_TEMP/recipient.pem"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: symbols-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/symbols.p7m
+          if-no-files-found: error
+
+      - name: Confirm the remote tag still matches and create a draft only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          remote=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" --jq .object.sha)
+          [[ "$remote" == "$(git rev-parse "$GITHUB_REF")" ]]
+          existing=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')
+          if grep -Fxq "$GITHUB_REF_NAME" <<< "$existing"; then
+            echo "Release or draft already exists for $GITHUB_REF_NAME" >&2
+            exit 1
+          fi
+          cd "$RUNNER_TEMP"
+          dmg="Sky-Paste-$GITHUB_REF_NAME.dmg"
+          shasum -a 256 "$dmg" > "$dmg.sha256"
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --draft --target "$GITHUB_SHA" --title "Sky Paste $GITHUB_REF_NAME" \
+            --notes "Source commit $GITHUB_SHA. macOS 26+, $(uname -m)." "$dmg" "$dmg.sha256"
