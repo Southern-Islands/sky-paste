@@ -31,3 +31,5 @@ Keep both source files in the [Smooth Blue icon package](Artwork/SkyPaste.icon).
 Run checks relevant to your change. For example, use `bash Tests/PasteChecks.sh` for paste behavior or `bash Tests/ReviewChecks.sh` for recovery review. The latter needs Python 3 and more than 2 GiB of available memory. See [CI.md](CI.md) for prerequisites, the strict SwiftLint check and coverage limits. Fix new findings without expanding the baseline.
 
 When preparing accepted work for review, link the issue and explain the user-visible change. Include a regression test where practical. Report what you checked and what remains unverified. For storage changes, explain what happens to existing history after an upgrade.
+
+For maintainers and coding agents, the [release guide](docs/release.md) covers the handoff from a reviewed PR to a verified draft and the separate approval to publish.

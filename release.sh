@@ -28,11 +28,12 @@ identity=$(security find-identity -v -p codesigning "$keychain" | awk '/"Develop
 codesign --force --keychain "$keychain" --sign "$identity" --options runtime --timestamp "$APP"
 codesign --verify --strict "$APP"
 
-# Stage only the signed app and an Applications shortcut.
+# Keep the MIT notice beside the signed app.
 dmg="$RUNNER_TEMP/Sky-Paste-$GITHUB_REF_NAME.dmg"
 mkdir "$scratch/image"
 ditto "$APP" "$scratch/image/Sky Paste.app"
 ln -s /Applications "$scratch/image/Applications"
+cp LICENSE "$scratch/image/LICENSE.txt"
 hdiutil create -volname "Sky Paste" -srcfolder "$scratch/image" -format UDZO "$dmg"
 codesign --keychain "$keychain" --sign "$identity" --timestamp "$dmg"
 codesign --verify --strict "$dmg"
