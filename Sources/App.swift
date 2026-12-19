@@ -678,6 +678,8 @@ final class Shelf: NSObject, NSApplicationDelegate, ObservableObject {
             captureSession = UUID()
             lastObservation = nil
             storageProblem = "History needs review. Preserve the entire history folder. A review can prepare a separate encrypted copy."
+        case HistoryError.unpairedKey:
+            storageProblem = "A history key exists, but its history file is missing. Retry can’t fix this. If you have a backup, quit and restore it. To start fresh, quit and rename the key’s Account from history-v1 to history-v1-old in Keychain Access. Keep the old key, as a backup may need it."
         case HistoryError.changed where history == nil:
             storageProblem = "History is missing or changed while opening. Preserve the folder and matching key. Check the expected file before retrying."
         case HistoryError.changed:

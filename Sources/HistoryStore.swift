@@ -2,26 +2,42 @@ import Foundation
 import CryptoKit
 import Security
 
-enum HistoryError: Error { case unavailable, invalid, busy, changed, interrupted, memory, disk, length }
+enum HistoryError: Error { case unavailable, invalid, busy, changed, interrupted, memory, disk, length, unpairedKey }
 
 enum HistoryKey {
+    // The item this process just added, so a failed first save can remove exactly that one.
+    private static var added: CFTypeRef?
+    private static let item: [CFString: Any] = [
+        kSecClass: kSecClassGenericPassword,
+        kSecAttrService: "local.offlineclipboard.Shelf.history",
+        kSecAttrAccount: "history-v1"
+    ]
+
     // Use the user's local file-based macOS Keychain (normally login).
     // No sync or data-protection access group is requested by this ad hoc build.
     static func local(create: Bool) throws -> SymmetricKey {
-        let item: [CFString: Any] = [
-            kSecClass: kSecClassGenericPassword,
-            kSecAttrService: "local.offlineclipboard.Shelf.history",
-            kSecAttrAccount: "history-v1"
-        ]
-        // With no authenticated history, an existing item has no provenance.
-        // Create exclusively before any lookup so it is a conflict, not a fresh key.
+        // With no history file, an existing item has no provenance, so never adopt it.
+        // This can't stop a process running as this user from planting both key and file.
         if create {
+            // Later launches search every keychain in the user's list, so check them all.
+            // Request attributes only, never the key bytes.
+            var search = item
+            search[kSecReturnAttributes] = true
+            search[kSecMatchLimit] = kSecMatchLimitOne
+            var match: CFTypeRef?
+            switch SecItemCopyMatching(search as CFDictionary, &match) {
+            case errSecItemNotFound: break
+            case errSecSuccess: throw HistoryError.unpairedKey
+            default: throw HistoryError.unavailable
+            }
             let key = SymmetricKey(size: .bits256)
             var attributes = item
             attributes[kSecAttrLabel] = "Sky Paste History"
             attributes[kSecValueData] = key.withUnsafeBytes { Data($0) }
-            let status = SecItemAdd(attributes as CFDictionary, nil)
-            if status == errSecDuplicateItem { throw HistoryError.changed }
+            attributes[kSecReturnPersistentRef] = true
+            added = nil
+            let status = SecItemAdd(attributes as CFDictionary, &added)
+            if status == errSecDuplicateItem { throw HistoryError.unpairedKey }
             guard status == errSecSuccess else { throw HistoryError.unavailable }
             return key
         }
@@ -34,6 +50,15 @@ enum HistoryKey {
             return SymmetricKey(data: bytes)
         }
         throw HistoryError.unavailable
+    }
+
+    static func discardAdded() {
+        guard let reference = added else { return }
+        added = nil
+        // Keep the service and account in the query so it can never match another app's item.
+        var query = item
+        query[kSecMatchItemList] = [reference]
+        SecItemDelete(query as CFDictionary)
     }
 }
 
@@ -135,8 +160,21 @@ final class HistoryStore {
     }
 
     static func local(requireExisting: Bool = false) throws -> HistoryStore {
-        try HistoryStore(directory: localDirectory(create: !requireExisting), requireExisting: requireExisting,
-                         keyProvider: HistoryKey.local)
+        let store = try HistoryStore(directory: localDirectory(create: !requireExisting), requireExisting: requireExisting,
+                                     keyProvider: HistoryKey.local)
+        try store.establish(discardKey: HistoryKey.discardAdded)
+        return store
+    }
+
+    // Save an empty history as soon as its key exists. A key without a file blocks
+    // the next launch, so drop the new key if nothing was published with it.
+    func establish(discardKey: () -> Void) throws {
+        guard revision == nil else { return }
+        do { try publish(seal(saved), as: saved) {} }
+        catch {
+            if (try? Self.requireAbsent(file, or: .changed)) != nil { discardKey() }
+            throw error
+        }
     }
 
     init(directory: URL, now: Date? = nil, memory: @escaping () -> Int = Capacity.available,

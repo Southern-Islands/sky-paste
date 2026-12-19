@@ -197,6 +197,35 @@ import CryptoKit
         precondition(library == Library())
     }
 
+    static func firstRun() throws {
+        let directory = folder.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
+        let sealed = directory.appendingPathComponent("History.sealed")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var discarded = 0
+        do {
+            let full = try HistoryStore(directory: directory, space: { _ in 0 }) { _ in fixture }
+            try full.establish { discarded += 1 }
+            fatalError("Setup succeeded without space")
+        } catch HistoryError.disk {}
+        precondition(discarded == 1 && !FileManager.default.fileExists(atPath: sealed.path))
+        do {
+            let store = try HistoryStore(directory: directory) { create in
+                precondition(create)
+                return fixture
+            }
+            try store.establish { discarded += 1 }
+        }
+        let first = try Data(contentsOf: sealed)
+        // Reopening without a saved clip must use the existing key and leave the file alone.
+        let reopened = try HistoryStore(directory: directory) { create in
+            precondition(!create)
+            return fixture
+        }
+        try reopened.establish { discarded += 1 }
+        let second = try Data(contentsOf: sealed)
+        precondition(discarded == 1 && first == second && reopened.saved == Snapshot(library: Library(), hours: 24))
+    }
+
     static func run() throws {
         switch CommandLine.arguments[2] {
         case "seed":
@@ -232,6 +261,7 @@ import CryptoKit
                 } catch HistoryError.busy {}
             }
         case "restore":
+            try firstRun()
             try boardColors()
             try restoreV1Copy()
             try restoreCurrentCopy()
