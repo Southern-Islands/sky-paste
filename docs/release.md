@@ -23,9 +23,10 @@ archive goes to Actions storage. Retrieve it privately before artifact expiry.
 ## Agent steps
 
 Use the public checkout once the workflow, script and docs are on public `main`.
-Set `sha` to the approved full public commit SHA and `tag` to `v` plus that commit's
-`CFBundleShortVersionString`. Keep the source preview untagged. Confirm native
-readiness and inspect the **main push** CI run for that exact SHA.
+Set `sha` to the full SHA of the approved release commit on public `main` and
+`tag` to `v` plus that commit's `CFBundleShortVersionString` (`v0.1.0` for the
+proposed first release). Leave the earlier source preview commit untagged.
+Confirm native readiness and inspect the **main push** CI run for the release SHA.
 
 ```bash
 gh run list --workflow ci.yml --branch main --event push --commit "$sha"
