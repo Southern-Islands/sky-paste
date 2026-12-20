@@ -96,6 +96,26 @@ import ServiceManagement
         let large = Clip(text: String(repeating: "a", count: 5 << 20), source: "Test")
         check(edits.add(large) == .added, "Above previous single limit")
         check(!edits.update(large.id, title:"", text:"b", board:nil, available: 0) && edits.clips == [large], "Preserve edit on pressure")
+        for (representation, limit) in [(ClipboardRepresentation.marker, ClipboardLimits.markerBytes),
+                                        (.text, ClipboardLimits.textBytes), (.rich, ClipboardLimits.richBytes),
+                                        (.image, ClipboardLimits.imageBytes)] {
+            check(ClipboardLimits.permits(limit, as: representation) &&
+                  !ClipboardLimits.permits(limit + 1, as: representation), "Absolute capture limit")
+        }
+        let bounded = ClipboardCaptureResponse(revision: 7, clip: Clip(text: "Safe", source: "Unknown"),
+                                               marker: "com.example.safe", issue: nil)
+        check(bounded.valid(for: 7) && !bounded.valid(for: 8), "Bounded helper protocol")
+        let invalidProtocol = ClipboardCaptureResponse(revision: 7,
+            clip: Clip(text: "Safe", source: "Claimed"), marker: nil, issue: nil)
+        check(!invalidProtocol.valid(for: 7), "Reject helper attribution")
+        let oversizedMarker = NSPasteboardItem()
+        oversizedMarker.setString("Safe", forType: .string)
+        oversizedMarker.setString(String(repeating: "a", count: ClipboardLimits.markerBytes + 1),
+                                  forType: .init("org.nspasteboard.source"))
+        var markerFailure: Library.Admission?
+        let refusedMarker = Clipboard.decode(oversizedMarker, name: "fixture", bundleID: "example", ignored: "",
+                                             onFailure: { markerFailure = $0 })
+        check(refusedMarker == nil && markerFailure == .unreadable, "Bound source marker")
         var alert = false
         let oversized = NSPasteboardItem()
         oversized.setData(Data([0x89, 0x50]), forType: .png)

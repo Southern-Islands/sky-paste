@@ -25,6 +25,9 @@ security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password
 identity=$(security find-identity -v -p codesigning "$keychain" | awk '/"Developer ID Application: / {print $2}')
 [[ "$identity" =~ ^[0-9A-F]{40}$ ]] || { echo "Expected one Developer ID Application identity" >&2; exit 1; }
 
+for helper in "$APP/Contents/Helpers/SkyPasteCapture" "$APP/Contents/Helpers/SkyPasteCaptureLimiter"; do
+    codesign --force --keychain "$keychain" --sign "$identity" --options runtime --timestamp "$helper"
+done
 codesign --force --keychain "$keychain" --sign "$identity" --options runtime --timestamp "$APP"
 codesign --verify --strict "$APP"
 

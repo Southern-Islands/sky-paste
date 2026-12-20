@@ -19,8 +19,13 @@ def check_bundle(app, manifest, executable_sha256):
     files = {executable, "Contents/Info.plist", "Contents/_CodeSignature/CodeResources"}
     directories = {"Contents", "Contents/MacOS", "Contents/_CodeSignature"}
     if app.name == "Sky Paste.app":
-        directories.add("Contents/Resources")
-        files.update({"Contents/Resources/Assets.car", "Contents/Resources/SkyPaste.icns"})
+        directories.update({"Contents/Helpers", "Contents/Resources"})
+        files.update({
+            "Contents/Helpers/SkyPasteCapture",
+            "Contents/Helpers/SkyPasteCaptureLimiter",
+            "Contents/Resources/Assets.car",
+            "Contents/Resources/SkyPaste.icns",
+        })
     # Read only the signed app entries. Never follow paths supplied by the manifest.
     prefix = f"Signed/{app.name}/"
     expected = {}
@@ -42,8 +47,8 @@ def check_bundle(app, manifest, executable_sha256):
                 continue
             if name not in files or not stat.S_ISREG(mode):
                 raise SystemExit("Unexpected bundle entry, symlink or file type")
-            if name == executable and not mode & stat.S_IXUSR:
-                raise SystemExit("App executable lacks owner execute permission")
+            if (name == executable or name.startswith("Contents/Helpers/")) and not mode & stat.S_IXUSR:
+                raise SystemExit("Bundle executable lacks owner execute permission")
             if hashlib.sha256(entry.read_bytes()).hexdigest() != expected.pop(name):
                 raise SystemExit(f"SHA-256 mismatch for {name}")
     if expected:

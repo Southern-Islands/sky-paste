@@ -315,6 +315,62 @@ enum CopyFailure: Error {
     }
 }
 
+enum ClipboardRepresentation {
+    case marker, text, rich, image
+}
+
+enum ClipboardLimits {
+    static let markerBytes = 1 << 10
+    static let textBytes = 16 << 20
+    static let richBytes = 16 << 20
+    static let imageBytes = 32 << 20
+    static let payloadBytes = 32 << 20
+    static let requestBytes = 64 << 10
+    static let responseBytes = 40 << 20
+    static let deadlineMilliseconds = 1_500
+
+    static func permits(_ bytes: Int, as representation: ClipboardRepresentation) -> Bool {
+        guard bytes >= 0 else { return false }
+        switch representation {
+        case .marker: bytes <= markerBytes
+        case .text: bytes <= textBytes
+        case .rich: bytes <= richBytes
+        case .image: bytes <= imageBytes
+        }
+    }
+}
+
+enum ClipboardCaptureIssue: String, Codable {
+    case unreadable, full, resource
+
+    var admission: Library.Admission {
+        self == .full ? .full : .unreadable
+    }
+}
+
+struct ClipboardCaptureResponse: Codable {
+    let revision: Int
+    let clip: Clip?
+    let marker: String?
+    let issue: ClipboardCaptureIssue?
+
+    func valid(for expectedRevision: Int) -> Bool {
+        guard revision == expectedRevision,
+              marker.map({ ClipboardLimits.permits($0.utf8.count, as: .marker) }) ?? true,
+              issue == nil || clip == nil else { return false }
+        guard let clip else { return true }
+        guard issue == nil, clip.source == "Unknown", clip.reportedAppV1 == nil,
+              clip.title.isEmpty, clip.board == nil, clip.bytes > 0,
+              clip.bytes <= ClipboardLimits.payloadBytes else { return false }
+        if let image = clip.image {
+            return clip.text.isEmpty && clip.rich == nil &&
+                ClipboardLimits.permits(image.count, as: .image)
+        }
+        return !clip.text.isEmpty && ClipboardLimits.permits(clip.text.utf8.count, as: .text) &&
+            (clip.rich.map { ClipboardLimits.permits($0.count, as: .rich) } ?? true)
+    }
+}
+
 enum Clipboard {
     // Match the original nonempty, nonignored admission rule. For a supplied
     // list or padded value, check every token against the same privacy exclusions.
@@ -334,6 +390,51 @@ enum Clipboard {
     }
 
     static let reader = DispatchQueue(label: "SkyPaste.capture", qos: .userInitiated)
+
+    // Production capture receives only this bounded value from the disposable helper.
+    // The persistent process never asks an NSPasteboardItem for a representation.
+    static func capture(ignored: String, revision: Int, previous: RevisionSample?, ownPID: Int32,
+                        identity: () -> CaptureIdentity?, count: () -> Int,
+                        acquire: () -> ClipboardCaptureResponse?, now: () -> Date,
+                        verify: (SourceApp, String) -> Bool,
+                        onForegroundInterruption: () -> Void = {},
+                        onMissingMarker: (String?) -> Void = { _ in },
+                        onFailure: (Library.Admission) -> Void = { _ in }) -> Clip? {
+        guard count() == revision, let app = identity(), app.pid > 0, app.pid != ownPID,
+              permitted(app.id, ignored: ignored) else { return nil }
+        func recheck() -> CaptureIdentity? {
+            guard let current = identity(), app.sameForeground(as: current) else {
+                onForegroundInterruption()
+                return nil
+            }
+            return current
+        }
+        guard count() == revision, let acquired = recheck() else { return nil }
+        guard let response = acquire(), response.valid(for: revision) else {
+            if recheck() != nil, count() == revision { onFailure(.unreadable) }
+            return nil
+        }
+        guard let final = recheck(), count() == revision else { return nil }
+        if let issue = response.issue { onFailure(issue.admission) }
+        let time = now()
+        var clip = response.clip
+        if clip != nil {
+            let unique = acquired.unique && final.unique
+            if let marker = response.marker {
+                if unique, marker == app.id,
+                   let source = app.eligibleApp(previous: previous, revision: revision, now: time, verify: verify) {
+                    clip?.source = source.name
+                    clip?.reportedAppV1 = source.rawValue
+                }
+            } else {
+                let stable = unique && previous?.focus?.matches(app) == true
+                let hint = stable ? app.eligibleApp(previous: previous, revision: revision, now: time, verify: verify) : nil
+                onMissingMarker(hint?.name)
+            }
+        }
+        clip?.date = time
+        return clip
+    }
 
     // Unattached fixture items exercise the exact admission path without opening a pasteboard.
     static func capture(ignored: String, revision: Int, previous: RevisionSample?, ownPID: Int32,
@@ -361,7 +462,8 @@ enum Clipboard {
         var failure: Library.Admission?
         var marker: String?
         var clip = decode(item, bundleID: app.id, ignored: ignored,
-                          report: { marker = $0 }, memory: memory, onFailure: { failure = $0 })
+                          report: { marker = $0 }, memory: memory,
+                          onResource: { failure = .unreadable }, onFailure: { failure = $0 })
         guard let final = recheck(), count() == revision else { return nil }
         if let failure { onFailure(failure) }
         let time = now()
@@ -386,27 +488,49 @@ enum Clipboard {
     }
     static func decode(_ item: NSPasteboardItem, name _: String, bundleID: String?, ignored: String,
                        memory: () -> Int = Capacity.available, onFailure: (Library.Admission) -> Void = { _ in }) -> Clip? {
-        decode(item, bundleID: bundleID, ignored: ignored, report: { _ in }, memory: memory, onFailure: onFailure)
+        decode(item, bundleID: bundleID, ignored: ignored, report: { _ in }, memory: memory,
+               onResource: { onFailure(.unreadable) }, onFailure: onFailure)
+    }
+    static func read(_ item: NSPasteboardItem, revision: Int, bundleID: String?, ignored: String,
+                     memory: () -> Int) -> ClipboardCaptureResponse {
+        var marker: String?
+        var issue: ClipboardCaptureIssue?
+        let clip = decode(item, bundleID: bundleID, ignored: ignored, report: { marker = $0 }, memory: memory,
+                          onResource: { issue = .resource }, onFailure: {
+                              issue = $0 == .full ? .full : .unreadable
+                          })
+        return ClipboardCaptureResponse(revision: revision, clip: clip, marker: marker, issue: issue)
     }
     private static func decode(_ item: NSPasteboardItem, bundleID: String?, ignored: String,
                                report: (String) -> Void, memory: () -> Int,
+                               onResource: () -> Void,
                                onFailure: (Library.Admission) -> Void) -> Clip? {
         guard Library.allows(Set(item.types.map(\.rawValue)), source: bundleID, ignored: ignored),
               !item.types.contains(.fileURL), !item.types.contains(.init("com.apple.pasteboard.promised-file-url")) else { return nil }
         if item.types.contains(.init("org.nspasteboard.source")) {
             let reported = item.string(forType: .init("org.nspasteboard.source"))
-            guard let reported, permitted(reported, ignored: ignored) else { return nil }
+            guard let reported else { return nil }
+            guard ClipboardLimits.permits(reported.utf8.count, as: .marker) else { onResource(); return nil }
+            guard permitted(reported, ignored: ignored) else { return nil }
             report(reported)
         }
         var clip = Clip(text: "", source: "Unknown")
         if let text = item.string(forType: .string) ?? item.string(forType: .URL), !text.isEmpty {
+            guard ClipboardLimits.permits(text.utf8.count, as: .text) else { onResource(); return nil }
             clip.text = text
             guard Capacity.fits(clip.bytes, available: memory()) else { onFailure(.full); return nil }
             if clip.linkHost == nil, item.types.contains(.rtf) {
                 guard let rich = item.data(forType: .rtf) else { onFailure(.unreadable); return nil }
+                guard ClipboardLimits.permits(rich.count, as: .rich),
+                      Capacity.sum(clip.bytes, rich.count) <= ClipboardLimits.payloadBytes else {
+                    onResource()
+                    return nil
+                }
                 clip.rich = rich
             }
         } else if let image = item.data(forType: .png) ?? item.data(forType: .tiff) {
+            guard ClipboardLimits.permits(image.count, as: .image),
+                  image.count <= ClipboardLimits.payloadBytes else { onResource(); return nil }
             guard Capacity.fits(image.count, available: memory()) else { onFailure(.full); return nil }
             guard ClipImage.thumbnail(image, size: 64) != nil else {
                 onFailure(.unreadable)

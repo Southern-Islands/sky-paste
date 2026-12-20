@@ -82,7 +82,8 @@ if [[ $variant == Trial ]]; then flags+=(-DTRIAL_PAUSED); fi
 # Keep each binary and its symbols together, including across repeat builds.
 out=$(mktemp -d "$out/$variant.XXXXXXXX")
 app="$out/Sky Paste.app"
-mkdir -p "$app/Contents/MacOS"
+helpers="$app/Contents/Helpers"
+mkdir -p "$app/Contents/MacOS" "$helpers"
 cp Info.plist "$app/Contents/"
 
 # Compile the selected Smooth Blue package before signing any app copy.
@@ -106,9 +107,13 @@ for key in CFBundleIconFile CFBundleIconName; do
     plutil -insert "$key" -string "$value" "$app/Contents/Info.plist"
 done
 
+compile -DCAPTURE_HELPER "$root"/Sources/{Library,Integration,Images,ClipboardIsolation,CaptureHelper}.swift -o SkyPasteCapture
+xcrun clang -target "$(uname -m)-apple-macosx26.0" -Os "$root/Sources/CaptureLimiter.c" -o "$out/SkyPasteCaptureLimiter"
+mv "$out/SkyPasteCapture" "$out/SkyPasteCaptureLimiter" "$helpers/"
 compile "$root"/Sources/*.swift -o SkyPaste
 mv "$out/SkyPaste" "$app/Contents/MacOS/"
 if $legacy; then
+    codesign --force --sign - --options runtime "$helpers/SkyPasteCapture" "$helpers/SkyPasteCaptureLimiter"
     codesign --force --sign - --options runtime "$app"
     codesign --verify --strict "$app"
 fi

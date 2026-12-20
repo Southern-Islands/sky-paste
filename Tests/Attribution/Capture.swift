@@ -135,6 +135,23 @@ import AppKit
                     onMissingMarker:onMissingMarker,onFailure:{ _ in limit() })
         }
         let stable = [app,app,app], counts = [42,42,42], only = [Fixture.item(id)]
+        func isolated(_ response: ClipboardCaptureResponse,
+                      failure: (Library.Admission) -> Void = { _ in }) -> Clip? {
+            var identities = stable[...], revisions = counts[...]
+            return Clipboard.capture(ignored: "", revision: 42, previous: focused, ownPID: 99,
+                identity: { identities.removeFirst() }, count: { revisions.removeFirst() },
+                acquire: { response }, now: { t + 0.6 }, verify: Fixture.verify, onFailure: failure)
+        }
+        let isolatedRich = Data("Bounded rich format".utf8)
+        let isolatedResponse = ClipboardCaptureResponse(revision: 42,
+            clip: Clip(text: "Helper payload", rich: isolatedRich, source: "Unknown"), marker: id, issue: nil)
+        let isolatedClip = isolated(isolatedResponse)
+        check(isolatedClip?.text == "Helper payload" && isolatedClip?.rich == isolatedRich &&
+              isolatedClip?.sourceApp == .safari, "isolated capture preserves payload and attribution")
+        var isolatedFailure: Library.Admission?
+        let resourceResponse = ClipboardCaptureResponse(revision: 42, clip: nil, marker: nil, issue: .resource)
+        check(isolated(resourceResponse, failure: { isolatedFailure = $0 }) == nil && isolatedFailure == .unreadable,
+              "isolated resource failure stays recoverable")
         check(scripted(stable,counts,only,ignored:id) == nil && reads == 0,"privacy before item access")
         var stableHint: String?
         let markerless = scripted(stable, counts, [Fixture.item(nil)], onMissingMarker: { stableHint = $0 })

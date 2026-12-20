@@ -869,6 +869,7 @@ final class Shelf: NSObject, NSApplicationDelegate, ObservableObject {
             var interrupted = false
             var missingMarker = false
             var focusHint: String?
+            let source = "\(initial.pid):\(initial.launched?.timeIntervalSinceReferenceDate ?? -1):\(initial.id ?? "")"
             let clip = autoreleasepool {
                 let board = NSPasteboard.general
                 var first = true
@@ -876,7 +877,10 @@ final class Shelf: NSObject, NSApplicationDelegate, ObservableObject {
                     ownPID: ProcessInfo.processInfo.processIdentifier, identity: {
                         if first { first = false; return initial }
                         return DispatchQueue.main.sync { CaptureIdentity.current() }
-                    }, count: { board.changeCount }, items: { board.pasteboardItems }, now: Date.init,
+                    }, count: { board.changeCount }, acquire: {
+                        ClipboardIsolation.acquire(revision: revision, bundleID: initial.id ?? "", ignored: ignored,
+                                                   available: Capacity.available(), source: source)
+                    }, now: Date.init,
                     verify: LocalArtwork.matches, onForegroundInterruption: { interrupted = true },
                     onMissingMarker: { missingMarker = true; focusHint = $0 },
                     onFailure: { failure = $0 })
