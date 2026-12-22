@@ -502,8 +502,9 @@ final class Shelf: NSObject, NSApplicationDelegate, ObservableObject {
         panel.handle = { [weak self] event in self?.handle(event) ?? false }
         panel.recording = { [weak self] in self?.recordingShortcut == true }
         panel.commandChanged = { [weak self] held in
-            guard let self else { return }
-            self.commandHeld = self.open && held
+            // Modifier releases can arrive during the slide out. Only redraw when badges change.
+            guard let self, self.open, self.commandHeld != held else { return }
+            self.commandHeld = held
         }
     }
 
@@ -1033,7 +1034,7 @@ final class Shelf: NSObject, NSApplicationDelegate, ObservableObject {
         guard pendingDeletion == nil, panel?.attachedSheet == nil, !reviewWriting else { return }
         guard draftBehindStorage || canLeaveInspector() else { return }
         open = false
-        commandHeld = false
+        if commandHeld { commandHeld = false }
         recordingShortcut = false
         generation += 1
         stopClickAway()

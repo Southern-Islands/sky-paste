@@ -60,6 +60,7 @@ final class TestPanel: Panel {
             if CommandLine.arguments.contains("--stack-only") { return }
             checkHorizontalArrows()
             checkBoardMenu()
+            checkModifierUpdates()
             checkShelf()
         }
         try await checkDrags()
@@ -1076,6 +1077,28 @@ final class TestPanel: Panel {
         precondition(shelf.tab == "History" && shelf.boardFilter.isEmpty && shelf.selected == clips[0].id)
         shelf.enterReadOnlyFixture(.disk)
         precondition(button.colorMenu() == nil && !panel.isVisible && shelf.mockBoard.attempts == 0)
+    }
+
+    @MainActor static func checkModifierUpdates() {
+        _ = NSApplication.shared
+        let shelf = Shelf()
+        let panel = Panel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
+                          backing: .buffered, defer: true)
+        shelf.panel = panel
+        shelf.wirePanelKeys()
+        shelf.open = true
+        var updates = [Bool]()
+        let observer = shelf.$commandHeld.dropFirst().sink { updates.append($0) }
+        panel.commandChanged(false)
+        panel.commandChanged(true)
+        panel.commandChanged(true)
+        panel.commandChanged(false)
+        shelf.open = false
+        // Modifier releases can arrive while the panel is sliding out.
+        panel.commandChanged(false)
+        panel.commandChanged(true)
+        observer.cancel()
+        precondition(updates == [true, false])
     }
 
     @MainActor static func checkShelf() {
