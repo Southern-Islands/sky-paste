@@ -34,13 +34,13 @@ DMG transfer. Keep them separate from the signing and offline symbols keys.
 
 ## Hand off the feature PR to public main
 
-Review the feature branch diff and PR checks. The proposed first release is
-0.1.0 (build 1). For the next version, update `CFBundleShortVersionString`
-(`X.Y.Z`) and increment `CFBundleVersion` in [Info.plist](../Info.plist).
+Review the feature branch diff and PR checks. In [Info.plist](../Info.plist),
+set `CFBundleShortVersionString` to the new version (`X.Y.Z`) and increment
+`CFBundleVersion`.
 Include the version and README changes in the PR and prepare matching notes.
 
-After an authorized merge, record the resulting full commit SHA on public
-`main` as `sha`. A squash or rebase can change the PR SHA. In an up-to-date
+After an authorized merge, record the full SHA of the business-signed
+merge commit on public `main` as `sha`. In an up-to-date
 public checkout, confirm `origin` and the GitHub CLI point to the same
 repository. Verify the workflow, build inputs, docs and version at that SHA.
 Leave the earlier source preview untagged.
@@ -79,7 +79,7 @@ confirms native readiness.
 
 ## Check for an unused tag and request approval
 
-Set `tag` to `v` plus the approved SHA's short version (for example, `v0.1.0`).
+Set `tag` to `v` plus the approved SHA's short version (for example, `v0.1.1`).
 With access to drafts, check local and remote tags and all releases.
 
 ```bash

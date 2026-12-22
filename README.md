@@ -2,7 +2,7 @@
 
 **An offline clipboard shelf for macOS 26 and later.** Search recent copies, pin clips to named boards and queue several clips in Stack to reuse them in order. Sky Paste keeps history encrypted on your Mac.
 
-**Proposed release 0.1.0** · Swift, AppKit and SwiftUI · No third-party app dependencies · [MIT license](LICENSE)
+**Version 0.1.1** · [Downloads and release notes](https://github.com/Southern-Islands/sky-paste/releases) · Swift, AppKit and SwiftUI · No third-party app dependencies · [MIT license](LICENSE)
 
 [Try the demo](#try-the-synthetic-demo) · [Build locally](#build-configurations) · [Shortcuts](#normal-use) · [Privacy](#privacy-and-scope) · [Recovery](#history-key-storage-and-restore) · [Contribute](CONTRIBUTING.md)
 
