@@ -6,13 +6,13 @@ does not authorize a merge, tag push, environment approval or publication.
 ## Owner setup
 
 Restrict `v*` tag creation to the release operator and block updates and deletion.
-Create the `release` environment with a **tag** deployment rule for `v*` and a
-required reviewer who can approve the protected signing job. Allow only the
+Create separate `release` and `release-draft` environments, each with a **tag**
+deployment rule for `v*` and a required reviewer. Allow only the
 separate draft job's built-in token `contents: write`. No personal GitHub token
 is needed in Actions. Each build, signing and draft job uses a fresh `xcode-27`
 runner. Its architecture is the one shipped.
 
-Set these **environment secrets only**, never repository-wide or in PR jobs.
+Set these **only as secrets in the signing environment** (`release`).
 
 - `DEVELOPER_ID_P12_BASE64` is a base64-encoded .p12 containing one valid Developer ID
   Application certificate and its private key. `DEVELOPER_ID_PASSWORD` is its export password.
@@ -23,7 +23,14 @@ Set these **environment secrets only**, never repository-wide or in PR jobs.
 Set repository variable `SYMBOLS_CERT_PEM` to the owner's public RSA encryption
 certificate so both isolated jobs can encrypt with it. Keep the decryption key
 offline. The final symbols artifact contains separate encrypted signed-app and
-dSYM envelopes; retrieve and decrypt both privately before artifact expiry.
+dSYM envelopes. Retrieve and decrypt both privately before artifact expiry.
+
+Use a dedicated RSA encryption certificate and matching private key for the
+DMG transfer. Keep them separate from the signing and offline symbols keys.
+
+- In `release`, set **variable** `DRAFT_CERT_PEM` to the public certificate in PEM format.
+- In `release-draft`, set **secret** `DRAFT_KEY_PEM` to the matching unencrypted
+  PEM private key. Never store it at repository scope or on the build or signing runner.
 
 ## Hand off the feature PR to public main
 
@@ -50,16 +57,17 @@ builds and automated tests.
 
 The tag workflow builds without an environment or release credentials, verifies
 the app and dSYM UUIDs match, and encrypts the dSYM before upload. Its immutable
-one-attempt handoff contains only the unsigned app, source SHA, manifest and
-digest. The protected signing job has no checkout: it validates the digest,
-source, exact bundle layout, bundle identity, architecture and UUID presence before exposing signing
-credentials. A third fresh job receives only the signed DMG and the
-least-privilege token needed to create the draft.
+one-attempt handoff includes the unsigned app, license, source SHA and digest.
+The unsigned build may be public for one day because it comes from the public
+tag and carries no Developer ID signature. Treat it as untrusted. The signing
+job has no checkout. It checks the digest, source, exact layout, bundle
+identity, architecture and UUID presence before using signing credentials.
 
-The unsigned app and signed DMG are downloadable Actions artifacts for one
-day. Anyone with repository read access can download them during that time,
-even while the release is a draft. If the binaries must stay private until
-publication, stop before pushing the tag.
+Anyone with read access can [download Actions artifacts](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/download-workflow-artifacts).
+The signing job encrypts the stapled DMG before upload. Only the draft job
+has its decryption key. It checks the encrypted file against the signing
+job's SHA-256 before decryption and checks the recovered DMG against the
+original DMG digest. The only plaintext DMG upload goes to a draft release.
 
 **Native readiness.** Record the signed build tested, observed results and
 gaps for owner review. Automatic paste across apps, Keychain access after
@@ -95,10 +103,25 @@ gh run list --workflow release.yml --event push --commit "$sha" \
 Set `run_id` to the `databaseId` for this tag and SHA. Before approving the
 `release` environment, the reviewer confirms the tag resolves to `sha` and
 checks the main CI result and [workflow](../.github/workflows/release.yml) at
-that commit, including its inline validation and packaging commands. Approval
-allows signing and notarization; only a successful signing job allows the
-isolated least-privilege job to create a draft. Stop on failure or a
-pre-existing draft and investigate before any retry.
+that commit, including its inline validation and packaging commands. This
+approval allows signing and notarization. After signing succeeds, confirm the
+same tag, SHA and run attempt before approving `release-draft` for private
+draft creation only. Approve within the artifact's one-day lifetime.
+The job reads back both draft assets and compares them byte for
+byte with the verified DMG and generated checksum.
+
+**Check artifact visibility even on failure or rejection.** Inspect the run's
+Artifacts list and the contents of each available archive before expiry.
+Expect only `unsigned-…` (unsigned bundle, license and metadata),
+`encrypted-symbols-…` (encrypted dSYM), `symbols-…` (encrypted signed app and
+dSYM) and `encrypted-release-…` (only `candidate.p7m`). If present, compare
+`shasum -a 256 candidate.p7m` with the encrypted candidate digest in the
+signing job summary. Stop on any mismatch or plaintext signed candidate.
+Check the public Releases page while signed
+out. The tag may be visible, but the candidate must be absent. If a run
+fails or is rejected, check with write access for a partial draft and leave
+it unpublished. Investigate before retrying. Rerun all jobs together because
+artifact names include the attempt number.
 
 ```bash
 gh run watch "$run_id" --exit-status
@@ -119,7 +142,8 @@ download_dir=$(mktemp -d) &&
   (cd "$download_dir" && shasum -a 256 -c "$dmg.sha256" && shasum -a 256 "$dmg")
 ```
 
-Require a single `OK` for the expected DMG and record its SHA-256. Check that
+Require a single `OK` for the expected DMG. Match its SHA-256 to the stapled
+DMG digest in the signing job summary and record it with the draft URL. Check that
 the DMG contains `Sky Paste.app`, the Applications shortcut and `LICENSE.txt`
 matching the commit's [MIT notice](../LICENSE). Keep decrypted symbol-artifact
 copies private.
@@ -129,6 +153,8 @@ copies private.
 Stop on any mismatch. Give the owner the draft and run URLs, SHA, tag,
 architecture, asset names, verified SHA-256 and outstanding native limitations.
 Leave the draft unpublished until **separate explicit publication approval**
-after inspection. Recheck the approved draft and digest before publishing
-that same draft. If anything changed, stop for review. After publication,
+after inspection. Bind approval to the draft URL, tag, source SHA and DMG
+digest. Immediately before publication, download both assets again into a
+fresh directory and repeat the checks against the approved digest. If
+anything changed, stop for review. After publication,
 confirm the public tag and both downloads and report the public URL and digest.

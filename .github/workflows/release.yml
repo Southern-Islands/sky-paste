@@ -108,6 +108,7 @@ jobs:
     outputs:
       architecture: ${{ steps.sign.outputs.architecture }}
       dmg_sha256: ${{ steps.sign.outputs.dmg_sha256 }}
+      envelope_sha256: ${{ steps.encrypt.outputs.sha256 }}
     defaults:
       run:
         shell: bash
@@ -325,6 +326,7 @@ jobs:
           architecture=$(/usr/bin/uname -m)
           [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
           [[ "$architecture" == arm64 || "$architecture" == x86_64 ]]
+          printf 'Stapled DMG SHA-256: %s\n' "$digest" >> "$GITHUB_STEP_SUMMARY"
           /usr/bin/printf 'dmg=%s\ndmg_sha256=%s\narchitecture=%s\n' \
             "$dmg" "$digest" "$architecture" >> "$GITHUB_OUTPUT"
 
@@ -348,14 +350,35 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: symbols-${{ github.sha }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/private-debug
+          path: |
+            ${{ runner.temp }}/private-debug/Sky-Paste-signed-app.p7m
+            ${{ runner.temp }}/private-debug/SkyPaste-dSYM.p7m
           if-no-files-found: error
 
-      - name: Upload signed release image
+      # Readers can download artifacts even if the draft job never runs.
+      - name: Encrypt the stapled DMG for the draft job
+        id: encrypt
+        env:
+          DMG: ${{ steps.sign.outputs.dmg }}
+          DRAFT_CERT_PEM: ${{ vars.DRAFT_CERT_PEM }}
+        run: |
+          set -euo pipefail
+          umask 077
+          cert="$RUNNER_TEMP/draft-recipient.pem"
+          envelope="$RUNNER_TEMP/candidate.p7m"
+          printf '%s\n' "$DRAFT_CERT_PEM" > "$cert"
+          /usr/bin/openssl smime -encrypt -binary -aes256 -outform DER \
+            -in "$DMG" -out "$envelope" "$cert"
+          digest=$(/usr/bin/shasum -a 256 "$envelope" | /usr/bin/awk '{print $1}')
+          [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
+          printf 'sha256=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+          printf 'Encrypted candidate SHA-256: %s\n' "$digest" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload encrypted release image
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: release-${{ github.sha }}-${{ github.run_attempt }}
-          path: ${{ steps.sign.outputs.dmg }}
+          name: encrypted-release-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/candidate.p7m
           if-no-files-found: error
           retention-days: 1
 
@@ -363,6 +386,7 @@ jobs:
     needs: sign
     runs-on: xcode-27
     timeout-minutes: 15
+    environment: release-draft
     permissions:
       contents: write
     defaults:
@@ -371,13 +395,32 @@ jobs:
     steps:
       # This fresh job has no signing credentials, checkout, repository script,
       # or mutable state from the build and signing runners.
-      - name: Download signed release image
+      - name: Download encrypted release image
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: release-${{ github.sha }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/release-image
+          name: encrypted-release-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/encrypted-release
 
-      - name: Confirm remote tag and create a draft only
+      - name: Check the signing job's digest before decrypting
+        env:
+          EXPECTED_ENVELOPE: ${{ needs.sign.outputs.envelope_sha256 }}
+          DRAFT_KEY_PEM: ${{ secrets.DRAFT_KEY_PEM }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$EXPECTED_ENVELOPE" =~ ^[0-9a-f]{64}$ ]]
+          envelope="$RUNNER_TEMP/encrypted-release/candidate.p7m"
+          [[ -f "$envelope" && ! -L "$envelope" ]]
+          actual=$(/usr/bin/shasum -a 256 "$envelope" | /usr/bin/awk '{print $1}')
+          [[ "$actual" == "$EXPECTED_ENVELOPE" ]]
+          directory="$RUNNER_TEMP/release-image"
+          /bin/mkdir "$directory"
+          printf '%s\n' "$DRAFT_KEY_PEM" |
+            /usr/bin/openssl smime -decrypt -binary -inform DER -inkey /dev/stdin \
+              -in "$envelope" -out "$directory/Sky-Paste-$GITHUB_REF_NAME.dmg"
+
+      - name: Confirm remote tag, create a draft only and verify its assets
         env:
           EXPECTED_ARCHITECTURE: ${{ needs.sign.outputs.architecture }}
           EXPECTED_SHA256: ${{ needs.sign.outputs.dmg_sha256 }}
@@ -418,3 +461,12 @@ jobs:
             --verify-tag --draft --target "$GITHUB_SHA" --title "Sky Paste $GITHUB_REF_NAME" \
             --notes "Source commit $GITHUB_SHA. macOS 26+, $EXPECTED_ARCHITECTURE." \
             "$dmg" "$dmg.sha256"
+
+          draft_tag=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --json isDraft,tagName,assets --jq 'select(.isDraft and (.assets | length) == 2) | .tagName')
+          [[ "$draft_tag" == "$GITHUB_REF_NAME" ]]
+          downloaded=$(/usr/bin/mktemp -d "$RUNNER_TEMP/draft-check.XXXXXXXX")
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --pattern "$dmg" --pattern "$dmg.sha256" --dir "$downloaded"
+          /usr/bin/cmp "$dmg" "$downloaded/$dmg"
+          /usr/bin/cmp "$dmg.sha256" "$downloaded/$dmg.sha256"
