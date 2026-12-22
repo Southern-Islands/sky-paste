@@ -7,9 +7,10 @@ does not authorize a merge, tag push, environment approval or publication.
 
 Restrict `v*` tag creation to the release operator and block updates and deletion.
 Create the `release` environment with a **tag** deployment rule for `v*` and a
-required reviewer who can approve the operator's run. Allow the draft job's
-built-in token `contents: write`. No personal GitHub token is needed in Actions.
-Use a fresh `xcode-27` runner. Its architecture is the one shipped.
+required reviewer who can approve the protected signing job. Allow only the
+separate draft job's built-in token `contents: write`. No personal GitHub token
+is needed in Actions. Each build, signing and draft job uses a fresh `xcode-27`
+runner. Its architecture is the one shipped.
 
 Set these **environment secrets only**, never repository-wide or in PR jobs.
 
@@ -19,9 +20,10 @@ Set these **environment secrets only**, never repository-wide or in PR jobs.
   team. Set `ASC_KEY_BASE64` to the base64-encoded .p8, `ASC_KEY_ID` to its key ID and
   `ASC_ISSUER_ID` to the issuer UUID. Individual keys cannot use this issuer option.
 
-Set environment variable `SYMBOLS_CERT_PEM` to the owner's public RSA encryption
-certificate. Keep the decryption key offline. Only the encrypted app and dSYM
-archive goes to Actions storage. Retrieve it privately before artifact expiry.
+Set repository variable `SYMBOLS_CERT_PEM` to the owner's public RSA encryption
+certificate so both isolated jobs can encrypt with it. Keep the decryption key
+offline. The final symbols artifact contains separate encrypted signed-app and
+dSYM envelopes; retrieve and decrypt both privately before artifact expiry.
 
 ## Hand off the feature PR to public main
 
@@ -33,7 +35,7 @@ Include the version and README changes in the PR and prepare matching notes.
 After an authorized merge, record the resulting full commit SHA on public
 `main` as `sha`. A squash or rebase can change the PR SHA. In an up-to-date
 public checkout, confirm `origin` and the GitHub CLI point to the same
-repository. Verify the workflow, script, docs and version at that SHA.
+repository. Verify the workflow, build inputs, docs and version at that SHA.
 Leave the earlier source preview untagged.
 
 ```bash
@@ -45,6 +47,14 @@ gh run list --workflow ci.yml --branch main --event push --commit "$sha"
 SHA, even if PR checks passed. Stop if the commit check fails or the run is
 missing, pending or unsuccessful. [CI](../CI.md#what-runs) covers lint,
 builds and automated tests.
+
+The tag workflow builds without an environment or release credentials, verifies
+the app and dSYM UUIDs match, and encrypts the dSYM before upload. Its immutable
+one-attempt handoff contains only the unsigned app, source SHA, manifest and
+digest. The protected signing job has no checkout: it validates the digest,
+source, fixed paths, bundle identity and executable UUID before exposing signing
+credentials. A third fresh job receives only the signed DMG and the
+least-privilege token needed to create the draft.
 
 **Native readiness.** Record the signed build tested, observed results and
 gaps for owner review. Automatic paste across apps, Keychain access after
@@ -75,14 +85,15 @@ gh run list --workflow release.yml --event push --commit "$sha" \
   --json databaseId,headBranch,headSha,url
 ```
 
-## Approve the draft job and verify its output
+## Approve signing and verify the draft output
 
 Set `run_id` to the `databaseId` for this tag and SHA. Before approving the
 `release` environment, the reviewer confirms the tag resolves to `sha` and
-checks the main CI result, [workflow](../.github/workflows/release.yml) and
-[packaging script](../release.sh) at that commit. Approval allows signing,
-notarization and draft creation only. Stop on failure or a pre-existing
-draft and investigate before any retry.
+checks the main CI result and [workflow](../.github/workflows/release.yml) at
+that commit, including its inline validation and packaging commands. Approval
+allows signing and notarization; only a successful signing job allows the
+isolated least-privilege job to create a draft. Stop on failure or a
+pre-existing draft and investigate before any retry.
 
 ```bash
 gh run watch "$run_id" --exit-status
@@ -105,7 +116,8 @@ download_dir=$(mktemp -d) &&
 
 Require a single `OK` for the expected DMG and record its SHA-256. Check that
 the DMG contains `Sky Paste.app`, the Applications shortcut and `LICENSE.txt`
-matching the commit's [MIT notice](../LICENSE). Keep the app and dSYM archive private.
+matching the commit's [MIT notice](../LICENSE). Keep decrypted symbol-artifact
+copies private.
 
 ## Hand off for publication
 

@@ -7,13 +7,17 @@ name: Sky Paste draft release
 permissions: {}
 
 jobs:
-  draft:
+  build:
     if: github.event.created && !github.event.deleted
     runs-on: xcode-27
-    timeout-minutes: 60
-    environment: release
+    timeout-minutes: 30
     permissions:
-      contents: write
+      contents: read
+    outputs:
+      archive_sha256: ${{ steps.package.outputs.archive_sha256 }}
+      architecture: ${{ steps.package.outputs.architecture }}
+      symbols_cert_sha256: ${{ steps.package.outputs.symbols_cert_sha256 }}
+      symbols_sha256: ${{ steps.package.outputs.symbols_sha256 }}
     defaults:
       run:
         shell: bash
@@ -23,57 +27,401 @@ jobs:
           ref: ${{ github.ref }}
           persist-credentials: false
 
-      - name: Verify the pushed tag and build the normal Release
-        id: build
+      # This job has no release environment or credentials. Its runner and all
+      # state created by repository code end before the protected job starts.
+      - name: Verify the pushed tag and package the normal Release
+        id: package
+        env:
+          SYMBOLS_CERT_PEM: ${{ vars.SYMBOLS_CERT_PEM }}
         run: |
+          set -euo pipefail
+          umask 077
           [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
           [[ "$(git rev-parse "$GITHUB_REF^{commit}")" == "$GITHUB_SHA" ]]
           [[ "v$(plutil -extract CFBundleShortVersionString raw Info.plist)" == "$GITHUB_REF_NAME" ]]
-          app=$(bash build.sh release)
-          echo "app=$app" >> "$GITHUB_OUTPUT"
 
-      - name: Sign, notarize and staple
+          app=$(bash build.sh release)
+          parent=${app%/Sky Paste.app}
+          relative=${parent#"$GITHUB_WORKSPACE/.build/release/app/"}
+          [[ "$parent" != "$relative" ]]
+          [[ "$relative" == Normal.* && "$relative" != */* ]]
+          [[ -d "$app" && ! -L "$app" ]]
+          symbols="$parent/SkyPaste.dSYM"
+          [[ -d "$symbols" && ! -L "$symbols" ]]
+
+          cert="$RUNNER_TEMP/recipient.pem"
+          /usr/bin/printf '%s\n' "$SYMBOLS_CERT_PEM" > "$cert"
+          cert_digest=$(/usr/bin/shasum -a 256 "$cert" | /usr/bin/awk '{print $1}')
+          [[ "$cert_digest" =~ ^[0-9a-f]{64}$ ]]
+          COPYFILE_DISABLE=1 /usr/bin/tar -czf - -C "$parent" SkyPaste.dSYM |
+            /usr/bin/openssl smime -encrypt -binary -aes256 -outform DER \
+              -out "$RUNNER_TEMP/SkyPaste-dSYM.p7m" "$cert"
+          symbols_digest=$(/usr/bin/shasum -a 256 "$RUNNER_TEMP/SkyPaste-dSYM.p7m" | \
+            /usr/bin/awk '{print $1}')
+          [[ "$symbols_digest" =~ ^[0-9a-f]{64}$ ]]
+
+          stage=$(/usr/bin/mktemp -d "$RUNNER_TEMP/release-handoff.XXXXXXXX")
+          /bin/mkdir "$stage/payload"
+          /usr/bin/ditto "$app" "$stage/payload/Sky Paste.app"
+          /bin/cp LICENSE "$stage/payload/LICENSE.txt"
+          /usr/bin/printf '%s\n' "$GITHUB_SHA" > "$stage/payload/source-sha"
+
+          archive="$RUNNER_TEMP/unsigned-release.tar"
+          COPYFILE_DISABLE=1 /usr/bin/tar -cf "$archive" -C "$stage" payload
+          digest=$(/usr/bin/shasum -a 256 "$archive" | /usr/bin/awk '{print $1}')
+          [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
+          /usr/bin/printf '%s  unsigned-release.tar\n' "$digest" > "$archive.sha256"
+          /usr/bin/printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/source-sha"
+          architecture=$(/usr/bin/uname -m)
+          [[ "$architecture" == arm64 || "$architecture" == x86_64 ]]
+          /usr/bin/printf 'archive_sha256=%s\narchitecture=%s\nsymbols_cert_sha256=%s\nsymbols_sha256=%s\n' \
+            "$digest" "$architecture" "$cert_digest" "$symbols_digest" >> "$GITHUB_OUTPUT"
+
+      # v4 artifacts are immutable; the unique name prevents another attempt
+      # from replacing the exact archive and manifest consumed below.
+      - name: Upload unsigned release handoff
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: unsigned-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/unsigned-release.tar
+            ${{ runner.temp }}/unsigned-release.tar.sha256
+            ${{ runner.temp }}/source-sha
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Upload encrypted symbols handoff
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: encrypted-symbols-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/SkyPaste-dSYM.p7m
+          if-no-files-found: error
+          retention-days: 1
+
+  sign:
+    needs: build
+    runs-on: xcode-27
+    timeout-minutes: 45
+    environment: release
+    permissions: {}
+    outputs:
+      architecture: ${{ steps.sign.outputs.architecture }}
+      dmg_sha256: ${{ steps.sign.outputs.dmg_sha256 }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # No checkout occurs in this job. Only the fixed handoff reaches this
+      # fresh runner, and no secret is introduced until validation completes.
+      - name: Download unsigned release handoff
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: unsigned-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-input
+
+      - name: Download encrypted symbols handoff
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: encrypted-symbols-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/encrypted-symbols
+
+      - name: Verify digest, source and canonical bundle layout
+        id: verify
         env:
-          APP: ${{ steps.build.outputs.app }}
+          EXPECTED_ARCHITECTURE: ${{ needs.build.outputs.architecture }}
+          EXPECTED_SHA256: ${{ needs.build.outputs.archive_sha256 }}
+          EXPECTED_SYMBOLS_CERT_SHA256: ${{ needs.build.outputs.symbols_cert_sha256 }}
+          EXPECTED_SYMBOLS_SHA256: ${{ needs.build.outputs.symbols_sha256 }}
+          SYMBOLS_CERT_PEM: ${{ vars.SYMBOLS_CERT_PEM }}
+        run: |
+          set -euo pipefail
+          umask 077
+          input="$RUNNER_TEMP/release-input"
+          archive="$input/unsigned-release.tar"
+          [[ "$EXPECTED_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$EXPECTED_SYMBOLS_CERT_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$EXPECTED_SYMBOLS_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$EXPECTED_ARCHITECTURE" == arm64 || "$EXPECTED_ARCHITECTURE" == x86_64 ]]
+          [[ "$(/usr/bin/uname -m)" == "$EXPECTED_ARCHITECTURE" ]]
+          [[ -f "$archive" && ! -L "$archive" ]]
+          [[ -f "$archive.sha256" && ! -L "$archive.sha256" ]]
+          [[ -f "$input/source-sha" && ! -L "$input/source-sha" ]]
+          [[ "$(/usr/bin/find "$input" -mindepth 1 -maxdepth 1 -print | /usr/bin/wc -l | /usr/bin/tr -d ' ')" == 3 ]]
+          [[ "$(<"$input/source-sha")" == "$GITHUB_SHA" ]]
+          actual=$(/usr/bin/shasum -a 256 "$archive" | /usr/bin/awk '{print $1}')
+          [[ "$actual" == "$EXPECTED_SHA256" ]]
+          [[ "$(<"$archive.sha256")" == "$EXPECTED_SHA256  unsigned-release.tar" ]]
+          (cd "$input" && /usr/bin/shasum -a 256 -c unsigned-release.tar.sha256)
+          encrypted_symbols="$RUNNER_TEMP/encrypted-symbols/SkyPaste-dSYM.p7m"
+          [[ -f "$encrypted_symbols" && ! -L "$encrypted_symbols" ]]
+          [[ "$(/usr/bin/find "${encrypted_symbols%/*}" -mindepth 1 -maxdepth 1 -print | /usr/bin/wc -l | /usr/bin/tr -d ' ')" == 1 ]]
+          symbols_actual=$(/usr/bin/shasum -a 256 "$encrypted_symbols" | /usr/bin/awk '{print $1}')
+          [[ "$symbols_actual" == "$EXPECTED_SYMBOLS_SHA256" ]]
+          symbols_cert="$RUNNER_TEMP/recipient.pem"
+          /usr/bin/printf '%s\n' "$SYMBOLS_CERT_PEM" > "$symbols_cert"
+          cert_actual=$(/usr/bin/shasum -a 256 "$symbols_cert" | /usr/bin/awk '{print $1}')
+          [[ "$cert_actual" == "$EXPECTED_SYMBOLS_CERT_SHA256" ]]
+
+          extract="$RUNNER_TEMP/verified-release"
+          /usr/bin/python3 - "$archive" "$extract" <<'PY'
+          import pathlib
+          import shutil
+          import sys
+          import tarfile
+
+          archive = pathlib.Path(sys.argv[1])
+          destination = pathlib.Path(sys.argv[2])
+          expected_roots = {
+              "LICENSE.txt",
+              "Sky Paste.app",
+              "source-sha",
+          }
+          required_files = {
+              "payload/LICENSE.txt",
+              "payload/Sky Paste.app/Contents/Info.plist",
+              "payload/Sky Paste.app/Contents/MacOS/SkyPaste",
+              "payload/Sky Paste.app/Contents/Resources/Assets.car",
+              "payload/Sky Paste.app/Contents/Resources/SkyPaste.icns",
+              "payload/source-sha",
+          }
+          required_directories = {
+              "payload",
+              "payload/Sky Paste.app",
+              "payload/Sky Paste.app/Contents",
+              "payload/Sky Paste.app/Contents/MacOS",
+              "payload/Sky Paste.app/Contents/Resources",
+          }
+
+          with tarfile.open(archive, mode="r:") as bundle:
+              checked = []
+              seen = set()
+              total_size = 0
+              for member in bundle.getmembers():
+                  name = member.name[:-1] if member.isdir() and member.name.endswith("/") else member.name
+                  path = pathlib.PurePosixPath(name)
+                  if not name or path.is_absolute() or path.as_posix() != name:
+                      raise SystemExit(f"non-canonical archive member: {member.name!r}")
+                  if any(part in {"", ".", ".."} for part in path.parts):
+                      raise SystemExit(f"unsafe archive member: {member.name!r}")
+                  if any(ord(character) < 32 or ord(character) == 127 for character in name):
+                      raise SystemExit(f"control character in archive member: {member.name!r}")
+                  if path.parts[0] != "payload" or not (member.isdir() or member.isreg()):
+                      raise SystemExit(f"unexpected archive member: {member.name!r}")
+                  if name in seen:
+                      raise SystemExit(f"duplicate archive member: {member.name!r}")
+                  seen.add(name)
+                  total_size += member.size
+                  if member.size < 0 or total_size > 1_073_741_824:
+                      raise SystemExit("release handoff exceeds the one GiB limit")
+                  checked.append((member, path))
+
+              roots = {path.parts[1] for _, path in checked if len(path.parts) > 1}
+              regular_files = {path.as_posix() for member, path in checked if member.isreg()}
+              directories = {path.as_posix() for member, path in checked if member.isdir()}
+              if (roots != expected_roots or
+                      not required_files.issubset(regular_files) or
+                      not required_directories.issubset(directories)):
+                  raise SystemExit("release handoff does not have the required canonical layout")
+
+              destination.mkdir(mode=0o700)
+              for member, path in checked:
+                  target = destination.joinpath(*path.parts)
+                  if member.isdir():
+                      target.mkdir(mode=0o700, parents=True, exist_ok=True)
+                      target.chmod(0o755)
+                      continue
+                  target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                  source = bundle.extractfile(member)
+                  if source is None:
+                      raise SystemExit(f"cannot read archive member: {member.name!r}")
+                  with source, target.open("xb") as output:
+                      shutil.copyfileobj(source, output)
+                  target.chmod(0o644)
+
+          for directory in destination.rglob("*"):
+              if directory.is_dir():
+                  directory.chmod(0o755)
+          PY
+
+          payload="$extract/payload"
+          app="$payload/Sky Paste.app"
+          [[ "$(<"$payload/source-sha")" == "$GITHUB_SHA" ]]
+          [[ "v$(/usr/bin/plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" == "$GITHUB_REF_NAME" ]]
+          [[ "$(/usr/bin/plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist")" == SkyPaste ]]
+          [[ "$(/usr/bin/plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" == local.offlineclipboard.Shelf ]]
+          [[ "$(/usr/bin/plutil -extract CFBundlePackageType raw "$app/Contents/Info.plist")" == APPL ]]
+          /bin/chmod 755 "$app/Contents/MacOS/SkyPaste"
+          binary_id=$(/usr/bin/xcrun dwarfdump --uuid "$app/Contents/MacOS/SkyPaste" | /usr/bin/awk '/^UUID:/ {print $2, $3}')
+          [[ -n "$binary_id" ]]
+          /usr/bin/printf 'app=%s\nencrypted_symbols=%s\nlicense=%s\nsymbols_cert=%s\n' \
+            "$app" "$encrypted_symbols" "$payload/LICENSE.txt" "$symbols_cert" \
+            >> "$GITHUB_OUTPUT"
+
+      - name: Sign, notarize and staple verified bundle
+        id: sign
+        env:
+          APP: ${{ steps.verify.outputs.app }}
+          LICENSE_FILE: ${{ steps.verify.outputs.license }}
           DEVELOPER_ID_P12_BASE64: ${{ secrets.DEVELOPER_ID_P12_BASE64 }}
           DEVELOPER_ID_PASSWORD: ${{ secrets.DEVELOPER_ID_PASSWORD }}
           ASC_KEY_BASE64: ${{ secrets.ASC_KEY_BASE64 }}
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
-        run: bash release.sh
-
-      # Public repository artifacts can be downloaded by readers. Encrypt first.
-      - name: Encrypt the signed app and matching symbols for the owner
-        env:
-          APP: ${{ steps.build.outputs.app }}
-          SYMBOLS_CERT_PEM: ${{ vars.SYMBOLS_CERT_PEM }}
         run: |
-          printf '%s\n' "$SYMBOLS_CERT_PEM" > "$RUNNER_TEMP/recipient.pem"
-          tar -czf - -C "${APP%/*}" "Sky Paste.app" SkyPaste.dSYM |
-            openssl smime -encrypt -binary -aes256 -outform DER \
-              -out "$RUNNER_TEMP/symbols.p7m" "$RUNNER_TEMP/recipient.pem"
+          set -euo pipefail
+          umask 077
+          : "${DEVELOPER_ID_P12_BASE64:?}" "${DEVELOPER_ID_PASSWORD:?}"
+          : "${ASC_KEY_BASE64:?}" "${ASC_KEY_ID:?}" "${ASC_ISSUER_ID:?}"
+          [[ "$APP" == "$RUNNER_TEMP/verified-release/payload/Sky Paste.app" ]]
+          [[ "$LICENSE_FILE" == "$RUNNER_TEMP/verified-release/payload/LICENSE.txt" ]]
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+          scratch=$(/usr/bin/mktemp -d "$RUNNER_TEMP/skypaste.XXXXXXXX")
+          keychain="$scratch/signing.keychain-db"
+          cleanup() {
+              /usr/bin/security delete-keychain "$keychain" 2>/dev/null || true
+              /bin/rm -rf "$scratch"
+          }
+          trap cleanup EXIT
+
+          /usr/bin/printf '%s' "$DEVELOPER_ID_P12_BASE64" | /usr/bin/base64 -D > "$scratch/developer.p12"
+          /usr/bin/printf '%s' "$ASC_KEY_BASE64" | /usr/bin/base64 -D > "$scratch/AuthKey.p8"
+          unset DEVELOPER_ID_P12_BASE64 ASC_KEY_BASE64
+          password=$(/usr/bin/openssl rand -hex 24)
+          /usr/bin/security create-keychain -p "$password" "$keychain"
+          /usr/bin/security unlock-keychain -p "$password" "$keychain"
+          /usr/bin/security import "$scratch/developer.p12" -k "$keychain" \
+            -P "$DEVELOPER_ID_PASSWORD" -T /usr/bin/codesign
+          unset DEVELOPER_ID_PASSWORD
+          /usr/bin/security set-key-partition-list -S apple-tool:,apple:,codesign: \
+            -s -k "$password" "$keychain" >/dev/null
+          identity=$(/usr/bin/security find-identity -v -p codesigning "$keychain" | \
+            /usr/bin/awk '/"Developer ID Application: / {print $2}')
+          [[ "$identity" =~ ^[0-9A-F]{40}$ ]] || {
+            echo "Expected one Developer ID Application identity" >&2
+            exit 1
+          }
+
+          /usr/bin/codesign --force --keychain "$keychain" --sign "$identity" \
+            --options runtime --timestamp "$APP"
+          /usr/bin/codesign --verify --strict "$APP"
+
+          dmg="$RUNNER_TEMP/Sky-Paste-$GITHUB_REF_NAME.dmg"
+          [[ ! -e "$dmg" ]]
+          /bin/mkdir "$scratch/image"
+          /usr/bin/ditto "$APP" "$scratch/image/Sky Paste.app"
+          /bin/ln -s /Applications "$scratch/image/Applications"
+          /bin/cp "$LICENSE_FILE" "$scratch/image/LICENSE.txt"
+          /usr/bin/hdiutil create -volname "Sky Paste" -srcfolder "$scratch/image" \
+            -format UDZO "$dmg"
+          /usr/bin/codesign --keychain "$keychain" --sign "$identity" --timestamp "$dmg"
+          /usr/bin/codesign --verify --strict "$dmg"
+
+          status=$(/usr/bin/xcrun notarytool submit "$dmg" --key "$scratch/AuthKey.p8" \
+            --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER_ID" --wait --no-progress \
+            --output-format plist | /usr/bin/plutil -extract status raw -)
+          [[ "$status" == Accepted ]] || {
+            echo "Notarization status: $status" >&2
+            exit 1
+          }
+          /usr/bin/xcrun stapler staple "$dmg"
+          /usr/bin/xcrun stapler validate "$dmg"
+          /usr/sbin/spctl --assess --type open --context context:primary-signature "$dmg"
+
+          digest=$(/usr/bin/shasum -a 256 "$dmg" | /usr/bin/awk '{print $1}')
+          architecture=$(/usr/bin/uname -m)
+          [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$architecture" == arm64 || "$architecture" == x86_64 ]]
+          /usr/bin/printf 'dmg=%s\ndmg_sha256=%s\narchitecture=%s\n' \
+            "$dmg" "$digest" "$architecture" >> "$GITHUB_OUTPUT"
+
+      # Public repository artifacts can be downloaded by readers. Encrypt the
+      # signed app and matching symbols before they leave the protected runner.
+      - name: Encrypt signed app and matching symbols for the owner
+        env:
+          APP: ${{ steps.verify.outputs.app }}
+          ENCRYPTED_SYMBOLS: ${{ steps.verify.outputs.encrypted_symbols }}
+          SYMBOLS_CERT: ${{ steps.verify.outputs.symbols_cert }}
+        run: |
+          set -euo pipefail
+          private="$RUNNER_TEMP/private-debug"
+          /bin/mkdir "$private"
+          COPYFILE_DISABLE=1 /usr/bin/tar -czf - -C "${APP%/*}" "${APP##*/}" |
+            /usr/bin/openssl smime -encrypt -binary -aes256 -outform DER \
+              -out "$private/Sky-Paste-signed-app.p7m" "$SYMBOLS_CERT"
+          /bin/cp "$ENCRYPTED_SYMBOLS" "$private/SkyPaste-dSYM.p7m"
+
+      - name: Upload encrypted symbols
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: symbols-${{ github.sha }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/symbols.p7m
+          path: ${{ runner.temp }}/private-debug
           if-no-files-found: error
 
-      - name: Confirm the remote tag still matches and create a draft only
+      - name: Upload signed release image
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ steps.sign.outputs.dmg }}
+          if-no-files-found: error
+          retention-days: 1
+
+  draft:
+    needs: sign
+    runs-on: xcode-27
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # This fresh job has no signing credentials, checkout, repository script,
+      # or mutable state from the build and signing runners.
+      - name: Download signed release image
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-image
+
+      - name: Confirm remote tag and create a draft only
         env:
+          EXPECTED_ARCHITECTURE: ${{ needs.sign.outputs.architecture }}
+          EXPECTED_SHA256: ${{ needs.sign.outputs.dmg_sha256 }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          remote=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" --jq .object.sha)
-          [[ "$remote" == "$(git rev-parse "$GITHUB_REF")" ]]
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$EXPECTED_ARCHITECTURE" == arm64 || "$EXPECTED_ARCHITECTURE" == x86_64 ]]
+          [[ "$EXPECTED_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          directory="$RUNNER_TEMP/release-image"
+          dmg="Sky-Paste-$GITHUB_REF_NAME.dmg"
+          [[ -f "$directory/$dmg" && ! -L "$directory/$dmg" ]]
+          [[ "$(/usr/bin/find "$directory" -mindepth 1 -maxdepth 1 -print | /usr/bin/wc -l | /usr/bin/tr -d ' ')" == 1 ]]
+          actual=$(/usr/bin/shasum -a 256 "$directory/$dmg" | /usr/bin/awk '{print $1}')
+          [[ "$actual" == "$EXPECTED_SHA256" ]]
+
+          object=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" \
+            --jq '[.object.type, .object.sha] | @tsv')
+          IFS=$'\t' read -r object_type object_sha <<< "$object"
+          for _ in 1 2 3 4; do
+            [[ "$object_type" == tag ]] || break
+            object=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$object_sha" \
+              --jq '[.object.type, .object.sha] | @tsv')
+            IFS=$'\t' read -r object_type object_sha <<< "$object"
+          done
+          [[ "$object_type" == commit && "$object_sha" == "$GITHUB_SHA" ]]
+
           existing=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')
-          if grep -Fxq "$GITHUB_REF_NAME" <<< "$existing"; then
+          if /usr/bin/grep -Fxq "$GITHUB_REF_NAME" <<< "$existing"; then
             echo "Release or draft already exists for $GITHUB_REF_NAME" >&2
             exit 1
           fi
-          cd "$RUNNER_TEMP"
-          dmg="Sky-Paste-$GITHUB_REF_NAME.dmg"
-          shasum -a 256 "$dmg" > "$dmg.sha256"
+
+          cd "$directory"
+          /usr/bin/printf '%s  %s\n' "$EXPECTED_SHA256" "$dmg" > "$dmg.sha256"
+          /usr/bin/shasum -a 256 -c "$dmg.sha256"
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
             --verify-tag --draft --target "$GITHUB_SHA" --title "Sky Paste $GITHUB_REF_NAME" \
-            --notes "Source commit $GITHUB_SHA. macOS 26+, $(uname -m)." "$dmg" "$dmg.sha256"
+            --notes "Source commit $GITHUB_SHA. macOS 26+, $EXPECTED_ARCHITECTURE." \
+            "$dmg" "$dmg.sha256"
