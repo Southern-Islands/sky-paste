@@ -172,11 +172,6 @@ jobs:
 
           archive = pathlib.Path(sys.argv[1])
           destination = pathlib.Path(sys.argv[2])
-          expected_roots = {
-              "LICENSE.txt",
-              "Sky Paste.app",
-              "source-sha",
-          }
           required_files = {
               "payload/LICENSE.txt",
               "payload/Sky Paste.app/Contents/Info.plist",
@@ -216,12 +211,9 @@ jobs:
                       raise SystemExit("release handoff exceeds the one GiB limit")
                   checked.append((member, path))
 
-              roots = {path.parts[1] for _, path in checked if len(path.parts) > 1}
               regular_files = {path.as_posix() for member, path in checked if member.isreg()}
               directories = {path.as_posix() for member, path in checked if member.isdir()}
-              if (roots != expected_roots or
-                      not required_files.issubset(regular_files) or
-                      not required_directories.issubset(directories)):
+              if regular_files != required_files or directories != required_directories:
                   raise SystemExit("release handoff does not have the required canonical layout")
 
               destination.mkdir(mode=0o700)
@@ -254,6 +246,7 @@ jobs:
           /bin/chmod 755 "$app/Contents/MacOS/SkyPaste"
           binary_id=$(/usr/bin/xcrun dwarfdump --uuid "$app/Contents/MacOS/SkyPaste" | /usr/bin/awk '/^UUID:/ {print $2, $3}')
           [[ -n "$binary_id" ]]
+          [[ "$(/usr/bin/xcrun lipo -archs "$app/Contents/MacOS/SkyPaste")" == "$EXPECTED_ARCHITECTURE" ]]
           /usr/bin/printf 'app=%s\nencrypted_symbols=%s\nlicense=%s\nsymbols_cert=%s\n' \
             "$app" "$encrypted_symbols" "$payload/LICENSE.txt" "$symbols_cert" \
             >> "$GITHUB_OUTPUT"

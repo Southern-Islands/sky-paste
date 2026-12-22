@@ -52,9 +52,14 @@ The tag workflow builds without an environment or release credentials, verifies
 the app and dSYM UUIDs match, and encrypts the dSYM before upload. Its immutable
 one-attempt handoff contains only the unsigned app, source SHA, manifest and
 digest. The protected signing job has no checkout: it validates the digest,
-source, fixed paths, bundle identity and executable UUID before exposing signing
+source, exact bundle layout, bundle identity, architecture and UUID presence before exposing signing
 credentials. A third fresh job receives only the signed DMG and the
 least-privilege token needed to create the draft.
+
+The unsigned app and signed DMG are downloadable Actions artifacts for one
+day. Anyone with repository read access can download them during that time,
+even while the release is a draft. If the binaries must stay private until
+publication, stop before pushing the tag.
 
 **Native readiness.** Record the signed build tested, observed results and
 gaps for owner review. Automatic paste across apps, Keychain access after
