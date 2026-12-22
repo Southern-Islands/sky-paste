@@ -25,7 +25,9 @@ For a signed Sky Paste candidate, [BundleChecks.py](Tests/BundleChecks.py) requi
 
 The workflow downloads the [official portable SwiftLint 0.65.1 release](https://github.com/realm/SwiftLint/releases/tag/0.65.1) into runner scratch and verifies its SHA-256 before extraction. CI passes the executable path to [lint.sh](lint.sh) through `SWIFTLINT_BIN`. The script checks the version and runs strict linting without a cache. Update the script's required version and the workflow's version and checksum together.
 
-To run the same check locally, put SwiftLint 0.65.1 on your `PATH` or set `SWIFTLINT_BIN` to its executable path. From the project root, run
+For a project-local installation, run `bash lint.sh --install` once from the project root with network access. It verifies the same archive checksum as CI and installs the executable in the ignored `.build/tools/` directory. Keep the version and checksum in both files in sync.
+
+The lint command runs offline. It uses `SWIFTLINT_BIN` when set, then the project-local executable, then `swiftlint` on `PATH`. From the project root, run
 
 ```sh
 bash lint.sh
