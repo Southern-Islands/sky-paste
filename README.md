@@ -24,7 +24,7 @@ With Xcode and the macOS 26 SDK or newer, run these commands from the project fo
 bash build.sh && open -n "Sky Paste.app" --args --demo
 ```
 
-Click the stack of cards in the menu bar to toggle the shelf. Try searching with **⌘F** or previewing a clip with **Space**. Choose **… → Quit Sky Paste** to clear the demo. Quit before opening another copy because the demo and normal app share a bundle ID.
+Click the stack of cards in the menu bar and choose **Show Sky Paste** to open the shelf. Try searching with **⌘F** or previewing a clip with **Space**. Choose **… → Quit Sky Paste** to clear the demo. Quit before opening another copy because the demo and normal app share a bundle ID.
 
 Use fictional input only. Native text fields can still accept pasted text, and dragging a card to another app can share its contents.
 
@@ -65,7 +65,7 @@ macOS may ask for Keychain or clipboard access. Manual paste works without permi
 
 | Action | Shortcut or control |
 | --- | --- |
-| Toggle the shelf | **⌃⌥V** by default, or click the menu bar icon |
+| Toggle the shelf | **⌃⌥V** by default |
 | Search the current collection | **⌘F** |
 | Preview or edit | **Space** |
 | Copy the selection | **⌘C** outside a text field |
@@ -83,7 +83,7 @@ macOS may ask for Keychain or clipboard access. Manual paste works without permi
 
 | Action | How |
 | --- | --- |
-| Show or hide | Menu bar icon or ⌃⌥V. In Settings, record one shortcut with two modifiers including Control or Option, or with Shift-Command, choose a suggestion, or turn it off. Escape cancels recording. A replacement is registered before the working shortcut is released, so a failed change keeps the previous one. Only conflicts with other global shortcuts are detected. You can record ⇧⌘X if it’s available. |
+| Show or hide | Press ⌃⌥V to toggle the shelf. To open it from the menu bar, choose **Show Sky Paste**. In Settings, record one shortcut with two modifiers including Control or Option, or with Shift-Command, choose a suggestion, or turn it off. Escape cancels recording. A replacement is registered before the working shortcut is released, so a failed change keeps the previous one. Only conflicts with other global shortcuts are detected. You can record ⇧⌘X if it’s available. |
 | Find a clip | While the shelf has keyboard focus, ⌘F focuses Search and selects the current query. Search matches text, type, source, name and pinboard in the current collection. The shortcut is local to the shelf. |
 | Copy by number | Hold ⌘ to see 1–9 in the first nine card headers. ⌘2 copies the second clip in the current result order, including filtered lists. It never sends Paste. Release ⌘ to restore ages. |
 | Use a clip | Select and choose Copy, or press ⌘C outside a text field. Return or double-click attempts Paste when available and otherwise copies. The ellipsis menu offers plain text. |
@@ -125,7 +125,7 @@ After a confirmed copy, the Stack position stays consumed even if [automatic pas
 
 **Run in background** is on by default. The app uses the macOS accessory activation policy and stays out of the Dock and app switcher. Turning the option off uses the regular macOS app policy with a Dock icon. In either mode, closing the shelf leaves the process running. Use Pause to stop capture or Quit to exit.
 
-- Click the stack of cards in the menu bar to toggle the shelf. Right-click or Control-click it for **Show Sky Paste**, **Settings…** or **Quit Sky Paste**.
+- Click the stack of cards in the menu bar to choose **Show Sky Paste**, **Settings…** or **Quit Sky Paste**. Right-click and Control-click do nothing.
 - To hide the icon, choose an available shortcut first, then turn off **Show in menu bar**. The icon comes back if you turn off the shortcut or its registration fails, including on a subsequent launch.
 - Use the configured shortcut to show the shelf, then ⌘, for Settings or ⌘Q to quit. You can also reopen the running app from Finder. If the Dock icon is visible, clicking it reopens the shelf.
 - **Start with the shelf hidden** applies when the app is launched. **Open at login** registers or removes the app with macOS only when you change the switch, and shows the status macOS reports, including when approval is pending in System Settings. It is unavailable in the demo and the paused trial. The demo keeps the menu bar icon visible and disables changes to background settings.
