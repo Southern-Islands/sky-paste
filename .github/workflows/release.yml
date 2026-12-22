@@ -13,7 +13,12 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+    env:
+      UNSIGNED_ARTIFACT: unsigned-${{ github.sha }}-${{ github.run_attempt }}
+      SYMBOLS_ARTIFACT: encrypted-symbols-${{ github.sha }}-${{ github.run_attempt }}
     outputs:
+      unsigned_artifact: ${{ env.UNSIGNED_ARTIFACT }}
+      symbols_artifact: ${{ env.SYMBOLS_ARTIFACT }}
       archive_sha256: ${{ steps.package.outputs.archive_sha256 }}
       architecture: ${{ steps.package.outputs.architecture }}
       symbols_cert_sha256: ${{ steps.package.outputs.symbols_cert_sha256 }}
@@ -78,12 +83,11 @@ jobs:
           /usr/bin/printf 'archive_sha256=%s\narchitecture=%s\nsymbols_cert_sha256=%s\nsymbols_sha256=%s\n' \
             "$digest" "$architecture" "$cert_digest" "$symbols_digest" >> "$GITHUB_OUTPUT"
 
-      # v4 artifacts are immutable; the unique name prevents another attempt
-      # from replacing the exact archive and manifest consumed below.
+      # A retried consumer keeps the successful producer's names and digests.
       - name: Upload unsigned release handoff
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: unsigned-${{ github.sha }}-${{ github.run_attempt }}
+          name: ${{ env.UNSIGNED_ARTIFACT }}
           path: |
             ${{ runner.temp }}/unsigned-release.tar
             ${{ runner.temp }}/unsigned-release.tar.sha256
@@ -94,7 +98,7 @@ jobs:
       - name: Upload encrypted symbols handoff
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: encrypted-symbols-${{ github.sha }}-${{ github.run_attempt }}
+          name: ${{ env.SYMBOLS_ARTIFACT }}
           path: ${{ runner.temp }}/SkyPaste-dSYM.p7m
           if-no-files-found: error
           retention-days: 1
@@ -105,7 +109,10 @@ jobs:
     timeout-minutes: 45
     environment: release
     permissions: {}
+    env:
+      RELEASE_ARTIFACT: encrypted-release-${{ github.sha }}-${{ github.run_attempt }}
     outputs:
+      release_artifact: ${{ env.RELEASE_ARTIFACT }}
       architecture: ${{ steps.sign.outputs.architecture }}
       dmg_sha256: ${{ steps.sign.outputs.dmg_sha256 }}
       envelope_sha256: ${{ steps.encrypt.outputs.sha256 }}
@@ -115,16 +122,22 @@ jobs:
     steps:
       # No checkout occurs in this job. Only the fixed handoff reaches this
       # fresh runner, and no secret is introduced until validation completes.
+      - name: Reject missing build artifact names before download
+        if: needs.build.outputs.unsigned_artifact == '' || needs.build.outputs.symbols_artifact == ''
+        run: |
+          echo "Missing build artifact name. An unnamed download would fetch all artifacts." >&2
+          exit 1
+
       - name: Download unsigned release handoff
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: unsigned-${{ github.sha }}-${{ github.run_attempt }}
+          name: ${{ needs.build.outputs.unsigned_artifact }}
           path: ${{ runner.temp }}/release-input
 
       - name: Download encrypted symbols handoff
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: encrypted-symbols-${{ github.sha }}-${{ github.run_attempt }}
+          name: ${{ needs.build.outputs.symbols_artifact }}
           path: ${{ runner.temp }}/encrypted-symbols
 
       - name: Verify digest, source and canonical bundle layout
@@ -377,7 +390,7 @@ jobs:
       - name: Upload encrypted release image
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: encrypted-release-${{ github.sha }}-${{ github.run_attempt }}
+          name: ${{ env.RELEASE_ARTIFACT }}
           path: ${{ runner.temp }}/candidate.p7m
           if-no-files-found: error
           retention-days: 1
@@ -395,10 +408,16 @@ jobs:
     steps:
       # This fresh job has no signing credentials, checkout, repository script,
       # or mutable state from the build and signing runners.
+      - name: Reject a missing release artifact name before download
+        if: needs.sign.outputs.release_artifact == ''
+        run: |
+          echo "Missing encrypted release artifact name." >&2
+          exit 1
+
       - name: Download encrypted release image
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: encrypted-release-${{ github.sha }}-${{ github.run_attempt }}
+          name: ${{ needs.sign.outputs.release_artifact }}
           path: ${{ runner.temp }}/encrypted-release
 
       - name: Check the signing job's digest before decrypting

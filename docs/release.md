@@ -56,8 +56,9 @@ missing, pending or unsuccessful. [CI](../CI.md#what-runs) covers lint,
 builds and automated tests.
 
 The tag workflow builds without an environment or release credentials, verifies
-the app and dSYM UUIDs match, and encrypts the dSYM before upload. Its immutable
-one-attempt handoff includes the unsigned app, license, source SHA and digest.
+the app and dSYM UUIDs match, and encrypts the dSYM before upload. Each build
+attempt uploads an immutable archive with the unsigned app, license and source
+SHA alongside its digest.
 The unsigned build may be public for one day because it comes from the public
 tag and carries no Developer ID signature. Treat it as untrusted. The signing
 job has no checkout. It checks the digest, source, exact layout, bundle
@@ -105,8 +106,9 @@ Set `run_id` to the `databaseId` for this tag and SHA. Before approving the
 checks the main CI result and [workflow](../.github/workflows/release.yml) at
 that commit, including its inline validation and packaging commands. This
 approval allows signing and notarization. After signing succeeds, confirm the
-same tag, SHA and run attempt before approving `release-draft` for private
-draft creation only. Approve within the artifact's one-day lifetime.
+same tag, SHA and run ID before approving `release-draft` for private draft
+creation only. Check which signing attempt produced the encrypted DMG and
+approve within that artifact's one-day lifetime.
 The job reads back both draft assets and compares them byte for
 byte with the verified DMG and generated checksum.
 
@@ -120,8 +122,15 @@ signing job summary. Stop on any mismatch or plaintext signed candidate.
 Check the public Releases page while signed
 out. The tag may be visible, but the candidate must be absent. If a run
 fails or is rejected, check with write access for a partial draft and leave
-it unpublished. Investigate before retrying. Rerun all jobs together because
-artifact names include the attempt number.
+it unpublished. Stop if a draft or release already exists for the tag.
+
+**Retrying a failed job.** Investigate the failure first. If the required
+artifacts are still available, choose **Re-run failed jobs**. Signing uses
+the unsigned app and encrypted symbols from the successful build. Draft
+creation uses the encrypted DMG from the successful signing job. Each job
+receives the exact artifact names and digests from its producer, even when
+the attempt numbers differ. A retry does not extend retention. If an artifact
+has expired, rerun its producer and dependent jobs after review.
 
 ```bash
 gh run watch "$run_id" --exit-status
