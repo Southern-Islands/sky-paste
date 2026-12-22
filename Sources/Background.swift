@@ -28,10 +28,10 @@ extension Shelf {
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = status.button {
             button.image = MenuBarIcon.cards
-            button.toolTip = "Sky Paste • Click for the shelf, right-click for settings and quit"
+            button.toolTip = "Sky Paste • Click to open the menu"
             button.target = self
             button.action = #selector(statusClicked)
-            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+            button.sendAction(on: .leftMouseUp)
         }
         let main = NSMenu()
         let appItem = main.addItem(withTitle: "Sky Paste", action: nil, keyEquivalent: "")
@@ -67,12 +67,10 @@ extension Shelf {
     }
 
     @objc private func statusClicked(_ sender: NSStatusBarButton) {
-        if let event = NSApp.currentEvent,
-           event.type == .rightMouseUp || event.modifierFlags.contains(.control) {
-            commands().popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.maxY), in: sender)
-        } else {
-            toggle()
+        if let event = NSApp.currentEvent, event.type == .leftMouseUp, event.modifierFlags.contains(.control) {
+            return
         }
+        commands().popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.maxY), in: sender)
     }
 
     @objc private func revealShelf() {
